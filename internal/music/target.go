@@ -3,7 +3,7 @@ package music
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -92,7 +92,8 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 	t.mu.Lock()
 	t.cur = &attemptState{attempt: a, itemID: itemID}
 	t.mu.Unlock()
-	log.Printf("music: attempt %d/%d started %s (queue item %s)", a.PartyID, a.PlayID, a.TrackID, itemID)
+	slog.Info("music: attempt started", "party_id", a.PartyID, "play_id", a.PlayID,
+		"track", a.TrackID, "queue_item", itemID)
 	return nil
 }
 
@@ -101,6 +102,8 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 // state=playing.
 func (t *Target) waitFor(ctx context.Context, what string, cond func(*playerQueue) (string, bool)) (string, error) {
 	deadline := time.Now().Add(startWait)
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		q, err := t.c.queue(ctx)
 		if err != nil {
@@ -110,12 +113,12 @@ func (t *Target) waitFor(ctx context.Context, what string, cond func(*playerQueu
 			return v, nil
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("Music Assistant did not %s", what)
+			return "", fmt.Errorf("music assistant did not %s", what)
 		}
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 }
@@ -206,7 +209,7 @@ func (t *Target) poll() {
 		q, err := t.c.queue(ctx)
 		cancel()
 		if err != nil {
-			log.Printf("music: sampling queue: %v", err)
+			slog.Warn("music: sampling queue failed", "party_id", cur.attempt.PartyID, "err", err)
 			continue
 		}
 		// Never end an attempt on a queue item that is not ours: an external
@@ -225,8 +228,9 @@ func (t *Target) poll() {
 		}
 		cur.ended = true
 		t.mu.Unlock()
-		log.Printf("music: attempt %d/%d ended (ended=%v predicted=%v elapsed=%.1fs of %.0fs)",
-			cur.attempt.PartyID, cur.attempt.PlayID, q.Ended, predicted, q.ElapsedTime, cur.attempt.Duration.Seconds())
+		slog.Info("music: attempt ended", "party_id", cur.attempt.PartyID, "play_id", cur.attempt.PlayID,
+			"ended", q.Ended, "predicted", predicted,
+			"elapsed_s", q.ElapsedTime, "duration_s", cur.attempt.Duration.Seconds())
 		select {
 		case <-t.stop:
 			return

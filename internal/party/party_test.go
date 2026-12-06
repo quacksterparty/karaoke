@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
+
+	"go.uber.org/goleak"
 
 	"quackster/internal/catalog"
 )
@@ -21,9 +23,24 @@ func testStore(t *testing.T) *Store {
 	return s
 }
 
+// newFakeTarget closes its clock goroutine when the test ends, so a leak check
+// over the package has nothing left to report.
+// TestMain fails the package when a test leaves a goroutine behind: the engine
+// loop, the fake clock and the lookup worker all own one.
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+func newFakeTarget(t *testing.T) *FakeTarget {
+	t.Helper()
+	target := NewFakeTarget()
+	t.Cleanup(target.Close)
+	return target
+}
+
 func joinTests(t *testing.T, s *Store, names ...string) (*Party, []*Guest) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	p, err := s.EnsureParty(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -44,12 +61,11 @@ var (
 	songB = catalog.Track{Provider: "fake", ID: "b", Title: "B", Artist: "x", DurationMs: 200_000}
 	songC = catalog.Track{Provider: "fake", ID: "c", Title: "C", Artist: "x", DurationMs: 200_000}
 	songD = catalog.Track{Provider: "fake", ID: "d", Title: "D", Artist: "x", DurationMs: 200_000}
-	songE = catalog.Track{Provider: "fake", ID: "e", Title: "E", Artist: "x", DurationMs: 200_000}
 )
 
 func queueIDs(t *testing.T, s *Store, partyID int64) []int64 {
 	t.Helper()
-	q, err := s.Queue(context.Background(), partyID)
+	q, err := s.Queue(t.Context(), partyID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +77,8 @@ func queueIDs(t *testing.T, s *Store, partyID int64) []int64 {
 }
 
 func TestWaitingCapAndDuplicates(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
 	g := gs[0]
@@ -83,7 +100,8 @@ func TestWaitingCapAndDuplicates(t *testing.T) {
 }
 
 func TestBoostOrderAndOnce(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada", "Bob")
 	ada, bob := gs[0], gs[1]
@@ -113,7 +131,8 @@ func TestBoostOrderAndOnce(t *testing.T) {
 }
 
 func TestBoostRaceSpendsOnce(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
 	g := gs[0]
@@ -144,7 +163,8 @@ func TestBoostRaceSpendsOnce(t *testing.T) {
 }
 
 func TestConcurrentRequestsKeepOrder(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada", "Bob")
 
@@ -171,10 +191,11 @@ func TestConcurrentRequestsKeepOrder(t *testing.T) {
 }
 
 func TestSkipRacingEndedAdvancesOnce(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
-	engine := NewEngine(s, NewFakeTarget())
+	engine := NewEngine(s, newFakeTarget(t))
 
 	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
 		t.Fatal(err)
@@ -212,10 +233,11 @@ func TestSkipRacingEndedAdvancesOnce(t *testing.T) {
 }
 
 func TestSkipWhilePausedPreparesNext(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
-	engine := NewEngine(s, NewFakeTarget())
+	engine := NewEngine(s, newFakeTarget(t))
 
 	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
 		t.Fatal(err)
@@ -246,7 +268,8 @@ func TestSkipWhilePausedPreparesNext(t *testing.T) {
 }
 
 func TestRestartRequiresResume(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
 	s, err := Open(path)
@@ -260,7 +283,7 @@ func TestRestartRequiresResume(t *testing.T) {
 	if _, err := s.Request(ctx, p.ID, gs[1].ID, songB); err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(s, NewFakeTarget())
+	engine := NewEngine(s, newFakeTarget(t))
 	if err := engine.Resume(ctx, p.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -296,10 +319,11 @@ func TestRestartRequiresResume(t *testing.T) {
 }
 
 func TestLastSongEndsTheQueue(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
-	engine := NewEngine(s, NewFakeTarget())
+	engine := NewEngine(s, newFakeTarget(t))
 	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
 		t.Fatal(err)
 	}
@@ -323,14 +347,15 @@ func TestLastSongEndsTheQueue(t *testing.T) {
 }
 
 func TestEndPartyClearsEverything(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
 	tok, err := s.NewSession(ctx, "guest", p.ID, gs[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(s, NewFakeTarget())
+	engine := NewEngine(s, newFakeTarget(t))
 	if err := engine.End(ctx, p.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -346,10 +371,11 @@ func TestEndPartyClearsEverything(t *testing.T) {
 }
 
 func TestNaturalEndAdvancesOnceUnderRace(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
-	player := NewFakeTarget()
+	player := newFakeTarget(t)
 	engine := NewEngine(s, player)
 
 	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
@@ -379,7 +405,33 @@ func TestNaturalEndAdvancesOnceUnderRace(t *testing.T) {
 	if len(q) != 1 || q[0].Title != "B" {
 		t.Fatalf("queue = %+v, want only B", q)
 	}
-	time.Sleep(10 * time.Millisecond)
+}
+
+// Before the host picks a room output the engine has nothing to play, and the
+// request must survive for a retry.
+func TestNoOutputYet(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	engine := NewEngine(s, NoTarget{})
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Resume(ctx, p.ID); !errors.Is(err, ErrNoOutput) {
+		t.Fatalf("resume without an output: %v", err)
+	}
+	cur, err := s.CurrentEntry(ctx, p.ID)
+	if err != nil || cur == nil || cur.Title != "A" {
+		t.Fatalf("current request lost: %+v %v", cur, err)
+	}
+	// Ending a party is not blocked by having no output.
+	if err := engine.End(ctx, p.ID); err != nil {
+		t.Fatalf("end with no output: %v", err)
+	}
+	if _, err := s.Party(ctx); !errors.Is(err, ErrNoParty) {
+		t.Fatalf("party survived end: %v", err)
+	}
 }
 
 type failingTarget struct {
@@ -398,7 +450,8 @@ func (f *failingTarget) Snapshot(context.Context, Attempt) (Snapshot, bool) {
 func (f *failingTarget) Events() <-chan Event { return f.events }
 
 func TestProviderFailureKeepsCurrentRequest(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
 	target := &failingTarget{err: errors.New("target down"), events: make(chan Event, 1)}
@@ -428,7 +481,8 @@ func TestProviderFailureKeepsCurrentRequest(t *testing.T) {
 }
 
 func TestEndPartyClearsEvenIfTargetFails(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, _ := joinTests(t, s, "Ada")
 	target := &failingTarget{stopErr: errors.New("target down"), events: make(chan Event, 1)}
@@ -442,50 +496,97 @@ func TestEndPartyClearsEvenIfTargetFails(t *testing.T) {
 }
 
 func TestEngineFollowsSwappedTarget(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s := testStore(t)
-	p, gs := joinTests(t, s, "Ada")
-	t1, t2 := NewFakeTarget(), NewFakeTarget()
-	engine := NewEngine(s, t1)
-	go engine.Run(ctx)
+	t.Parallel()
+	// A synthetic clock: the engine goroutine and both fake clocks run in one
+	// bubble, so a swap is observed by waiting rather than by sleeping.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := testStore(t)
+		p, gs := joinTests(t, s, "Ada")
+		t1, t2 := NewFakeTarget(), NewFakeTarget()
+		defer t1.Close()
+		defer t2.Close()
+		engine := NewEngine(s, t1)
+		go engine.Run(ctx)
+		synctest.Wait()
 
-	for _, tr := range []catalog.Track{songA, songB} {
-		if _, err := s.Request(ctx, p.ID, gs[0].ID, tr); err != nil {
+		for _, tr := range []catalog.Track{songA, songB} {
+			if _, err := s.Request(ctx, p.ID, gs[0].ID, tr); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := engine.Resume(ctx, p.ID); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := engine.Resume(ctx, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	p, _ = s.Party(ctx)
-	playID := p.ActivePlay
+		p, _ = s.Party(ctx)
+		playID := p.ActivePlay
 
-	engine.SetTarget(t2)
-	time.Sleep(150 * time.Millisecond)
+		engine.SetTarget(t2)
+		synctest.Wait()
 
-	// The old target's event must not advance the queue after the swap.
-	t1.ch <- Event{PartyID: p.ID, PlayID: playID}
-	time.Sleep(300 * time.Millisecond)
-	cur, err := s.CurrentEntry(ctx, p.ID)
-	if err != nil || cur == nil || cur.Title != "A" {
-		t.Fatalf("stale target advanced the queue: %+v %v", cur, err)
-	}
-
-	t2.ch <- Event{PartyID: p.ID, PlayID: playID}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		cur, err = s.CurrentEntry(ctx, p.ID)
-		if err == nil && cur != nil && cur.Title == "B" {
-			return
+		// The old target's event must not advance the queue after the swap.
+		t1.ch <- Event{PartyID: p.ID, PlayID: playID}
+		synctest.Wait()
+		cur, err := s.CurrentEntry(ctx, p.ID)
+		if err != nil || cur == nil || cur.Title != "A" {
+			t.Fatalf("stale target advanced the queue: %+v %v", cur, err)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("new target's end did not advance: %+v %v", cur, err)
+
+		t2.ch <- Event{PartyID: p.ID, PlayID: playID}
+		synctest.Wait()
+		cur, err = s.CurrentEntry(ctx, p.ID)
+		if err != nil || cur == nil || cur.Title != "B" {
+			t.Fatalf("new target's end did not advance: %+v %v", cur, err)
+		}
+	})
+}
+
+func TestFirstRequestStartsPlayback(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := testStore(t)
+		p, gs := joinTests(t, s, "Ada")
+		engine := NewEngine(s, newFakeTarget(t))
+		go engine.Run(ctx)
+		synctest.Wait()
+
+		// Nothing is playing, so the first request starts without the host.
+		if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+			t.Fatal(err)
+		}
+		engine.Wake()
+		synctest.Wait()
+		p, _ = s.Party(ctx)
+		cur, err := s.CurrentEntry(ctx, p.ID)
+		if err != nil || cur == nil || cur.Title != "A" {
+			t.Fatalf("current = %+v, %v; want A", cur, err)
+		}
+		if p.State != StateRunning {
+			t.Fatalf("state = %s, want running", p.State)
+		}
+
+		// A pause the host asked for is not overridden by a new request.
+		if err := engine.Pause(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Request(ctx, p.ID, gs[0].ID, songB); err != nil {
+			t.Fatal(err)
+		}
+		engine.Wake()
+		synctest.Wait()
+		p, _ = s.Party(ctx)
+		if p.State != StatePaused {
+			t.Fatalf("state after a request while paused = %s, want paused", p.State)
+		}
+	})
 }
 
 func TestOutputChoicePersists(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	if _, _, ok := s.Output(ctx); ok {
 		t.Fatal("fresh store already has an output choice")
@@ -506,7 +607,8 @@ func TestOutputChoicePersists(t *testing.T) {
 // never reused, so a client that ignores anything not newer than what it has
 // still sees the party end and the next party start.
 func TestRevisionOutlivesTheParty(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := t.Context()
 	s := testStore(t)
 	p, gs := joinTests(t, s, "Ada")
 	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {

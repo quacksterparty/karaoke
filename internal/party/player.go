@@ -2,9 +2,13 @@ package party
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
+
+// ErrNoOutput is returned until the host picks a room output.
+var ErrNoOutput = errors.New("party: no output selected")
 
 // Event is a terminal playback report for one attempt. The engine only trusts
 // it when the play ID still matches the party's active attempt.
@@ -52,20 +56,38 @@ type FakeTarget struct {
 	mu  sync.Mutex
 	cur *fakeAttempt
 	ch  chan Event
+
+	stop    chan struct{}
+	stopped sync.Once
+	ticking sync.WaitGroup
 }
 
 func NewFakeTarget() *FakeTarget {
-	p := &FakeTarget{ch: make(chan Event, 8)}
+	p := &FakeTarget{ch: make(chan Event, 8), stop: make(chan struct{})}
+	p.ticking.Add(1)
 	go p.tick()
 	return p
+}
+
+// Close stops the clock goroutine. Development keeps one for the life of the
+// process; tests close theirs so a leak check has nothing to find.
+func (p *FakeTarget) Close() {
+	p.stopped.Do(func() { close(p.stop) })
+	p.ticking.Wait()
 }
 
 func (p *FakeTarget) Events() <-chan Event { return p.ch }
 
 func (p *FakeTarget) tick() {
+	defer p.ticking.Done()
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
-	for range t.C {
+	for {
+		select {
+		case <-p.stop:
+			return
+		case <-t.C:
+		}
 		p.mu.Lock()
 		cur := p.cur
 		if cur == nil || cur.paused {
@@ -79,8 +101,13 @@ func (p *FakeTarget) tick() {
 			p.cur = nil
 		}
 		p.mu.Unlock()
-		if ended {
-			p.ch <- Event{PartyID: cur.attempt.PartyID, PlayID: cur.attempt.PlayID}
+		if !ended {
+			continue
+		}
+		select {
+		case p.ch <- Event{PartyID: cur.attempt.PartyID, PlayID: cur.attempt.PlayID}:
+		case <-p.stop:
+			return
 		}
 	}
 }
@@ -137,3 +164,18 @@ func (p *FakeTarget) Snapshot(_ context.Context, a Attempt) (Snapshot, bool) {
 	}
 	return Snapshot{Playing: !p.cur.paused, Position: pos}, true
 }
+
+// NoTarget is the engine's target before a room output is chosen: every command
+// fails and no end event ever arrives, so nothing can start by accident.
+type NoTarget struct{}
+
+func (NoTarget) Play(context.Context, Attempt) error   { return ErrNoOutput }
+func (NoTarget) Pause(context.Context, Attempt) error  { return ErrNoOutput }
+func (NoTarget) Resume(context.Context, Attempt) error { return ErrNoOutput }
+func (NoTarget) Stop(context.Context) error            { return ErrNoOutput }
+
+func (NoTarget) Snapshot(context.Context, Attempt) (Snapshot, bool) { return Snapshot{}, false }
+
+// Events returns nil: a nil channel is never ready, so the engine waits for
+// either a target swap or shutdown.
+func (NoTarget) Events() <-chan Event { return nil }

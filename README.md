@@ -26,21 +26,29 @@ export HOST_SECRET="$(head -c 24 /dev/urandom | base64)"
 export PUBLIC_URL="http://localhost:8080"   # https required off loopback
 export DATA_DIR="./data"
 
-# Music Assistant (required for real playback)
+# Music Assistant (required for real playback). MA_PLAYER_ID is optional: the
+# player you pick on /host is stored and reused, and startup fails only if a
+# selected player is unavailable, grouped, or no TIDAL provider exists.
 set -a; . ~/.config/quackster/ma.env; set +a   # MA_TOKEN=...
 export MA_URL="https://music.peeraten.net"
-export MA_PLAYER_ID="<fixed, non-grouped player id>"
+
+export HOST_SECRET="$(head -c 24 /dev/urandom | base64)"
+export PUBLIC_URL="http://localhost:8080"   # https required off loopback
+export DATA_DIR="./data"
 
 CGO_ENABLED=0 go run ./cmd/quackster
 ```
 
-Without the `MA_*` variables Quackster starts on the deterministic fake player,
-which is useful for UI work and tests.
+Without `MA_URL` and `MA_TOKEN` Quackster starts on the deterministic fake
+player, which is useful for UI work and tests.
 
-1. Open `/host`, sign in with `HOST_SECRET`, press **Start a party**.
-2. Open `/stage` on the room display (host session required).
-3. Guests scan the QR or open the invite link, pick a name, search, add songs.
-4. Host controls playback, skips, removes requests, ends the party.
+1. Open `/host`, sign in with `HOST_SECRET`. Before any party exists, **Room
+   output** lists the usable players; press **Use** to bind one (needs a party
+   to be ended first to change it later).
+2. Press **Start a party** — it refuses until an output is selected.
+3. Open `/stage` on the room display (host session required).
+4. Guests scan the QR or open the invite link, pick a name, search, add songs.
+5. Host controls playback, skips, removes requests, ends the party.
 
 ## Checks
 
@@ -50,8 +58,13 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 CC=clang go test -race ./...   # -race needs cgo; no gcc here
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build ./cmd/quackster
+CGO_ENABLED=0 golangci-lint run        # config in .golangci.yml
+CGO_ENABLED=0 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 node --test internal/web/static/lyrics.test.js internal/web/static/events.test.js
 ```
+
+The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
+`TestMain`), so anything that starts a loop must close it when the test ends.
 
 ## Layout
 
@@ -63,19 +76,15 @@ node --test internal/web/static/lyrics.test.js internal/web/static/events.test.j
 | `internal/web/`        | HTTP handlers, templ pages, bundled HTMX/CSS                                                                    |
 | `internal/lyrics/`     | dux-go lookup, normalised payloads, worker pool, fixture                                                        |
 | `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
-| `cmd/maspike/`         | Milestone 0 spike against one Music Assistant server                                                            |
 
 Generated `*_templ.go` files are committed so a plain `go build` needs no templ.
 
 ## Playback spike (milestone 0, done)
 
 `docs/playback-spike.md` records the result: Music Assistant wins over the TIDAL
-Web SDK, with one fixed MA player and a one-item MA queue.
-
-```sh
-MA_URL=https://ma.example MA_TOKEN=... MA_PLAYER_ID=... go run ./cmd/maspike probe
-MA_URL=... MA_TOKEN=... MA_PLAYER_ID=... go run ./cmd/maspike e2e -full
-```
+Web SDK, with one fixed MA player and a one-item MA queue. The `cmd/maspike`
+spike CLI that produced that evidence was removed once the app's own client
+replaced it.
 
 Use a token file outside the repo (`~/.config/quackster/ma.env`) and source it;
 never commit it.
@@ -88,10 +97,9 @@ never commit it.
 | `LISTEN_ADDR`  | Listen address, default `:8080`.                                                                                               |
 | `DATA_DIR`     | SQLite database and (later) the lyrics cache. Default `./data`.                                                                |
 | `HOST_SECRET`  | Required. Verified at `/host/login`; host sessions are separate from guest cookies.                                            |
-| `MA_URL`       | Music Assistant base URL, e.g. `https://music.peeraten.net`.                                                                   |
+| `MA_URL`       | Music Assistant base URL, e.g. `https://music.peeraten.net`. Setting `MA_URL` + `MA_TOKEN` turns off the fake player.       |
 | `MA_TOKEN`     | Long-lived MA token, server-side only. Never sent to a browser.                                                                |
-| `MA_PLAYER_ID` | The one fixed, non-grouped player. Startup fails if it is missing, unavailable, grouped, or if no TIDAL provider is available. |
-| `MA_QUEUE_ID`  | Optional; defaults to the player id.                                                                                           |
+| `MA_PLAYER_ID` | Optional default player. The player stored in the host UI wins; with neither, the host picks one on `/host` before a party.     |
 
 ## Party machine
 
@@ -110,9 +118,11 @@ port). Off loopback the scheme must be `https`, because session cookies are
 The `/events` stream sends `X-Accel-Buffering: no`; if the proxy is not nginx,
 confirm it does not buffer that response, or push degrades to the 12 s poll.
 
-**Music Assistant player.** The fixed `MA_PLAYER_ID` is validated at startup
-(must exist, be non-grouped, and have TIDAL). The sendspin web player is a
-browser tab: it must stay open and awake for the whole party, takes ~8 s to
+**Music Assistant player.** The room output is chosen on `/host` (before a party
+starts); the choice is stored and reused across restarts, and `MA_PLAYER_ID` is
+only the fallback default. A selected player is validated at startup and on
+selection: it must exist, be non-grouped, and the server must have TIDAL. The
+sendspin web player is a browser tab: it must stay open and awake for the whole party, takes ~8 s to
 reach `playing`, and reports a paused queue as `state=idle`. If the tab sleeps or
 closes, the app shows the target as unavailable rather than a natural end; wake
 the tab and press Play.

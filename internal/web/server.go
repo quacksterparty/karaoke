@@ -1,3 +1,6 @@
+// Package web serves the host console, the guest room and the lyric stage over
+// HTTP. Handlers read and mutate the party through party.Store and never own
+// playback state themselves.
 package web
 
 import (
@@ -6,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,6 +72,12 @@ type Server struct {
 	out OutputPicker
 
 	lyrics LyricsWorker
+
+	// qrData is the invite QR for qrURL. The stage polls every 500 ms and only a
+	// new party changes the invite, so the PNG is encoded once per party.
+	qrMu   sync.Mutex
+	qrURL  string
+	qrData string
 }
 
 // LyricsWorker looks up lyrics off the request path.
@@ -147,6 +156,16 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		// would break the origin check below.
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// Everything is same-origin except the TIDAL cover art and the inline
+		// QR data URL. No page uses inline styles today, but the stage sets
+		// element.style from script, so styles stay permissive.
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data: https://tidal.com https://*.tidal.com; "+
+				"connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		if strings.HasPrefix(s.origin, "https://") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		if !strings.HasPrefix(r.URL.Path, "/static/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
@@ -155,8 +174,8 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		default:
 			// Fail closed: a missing Origin is rejected, not treated as same-origin.
 			if got := r.Header.Get("Origin"); got != s.origin {
-				log.Printf("rejected %s: origin %q, expected %q (set PUBLIC_URL to the URL you open)",
-					r.Method, got, s.origin)
+				slog.Warn("rejected cross-origin mutation; set PUBLIC_URL to the URL you open",
+					"method", r.Method, "origin", got, "expected", s.origin)
 				http.Error(w, fmt.Sprintf("bad origin: got %q, expected %q — PUBLIC_URL must match the address bar",
 					got, s.origin), http.StatusForbidden)
 				return
@@ -185,7 +204,9 @@ func (s *Server) setCookie(w http.ResponseWriter, name, token string) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		// Secure off loopback: PUBLIC_URL is https there, and a Secure cookie
+		// would be dropped by browsers still on http://localhost.
+		Secure:   strings.HasPrefix(s.origin, "https://"),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -237,12 +258,22 @@ func (s *Server) joinURL(p *party.Party) string {
 	return s.origin + "/join/" + p.Invite
 }
 
-func (s *Server) qr(url string) string {
-	png, err := qrcode.Encode(url, qrcode.Medium, 560)
+// qr renders the invite as a data URL. The stage polls every 500 ms, so the
+// PNG is encoded once per invite instead of once per poll.
+func (s *Server) qr(rawURL string) string {
+	s.qrMu.Lock()
+	defer s.qrMu.Unlock()
+	if s.qrURL == rawURL {
+		return s.qrData
+	}
+	s.qrURL, s.qrData = rawURL, ""
+	png, err := qrcode.Encode(rawURL, qrcode.Medium, 560)
 	if err != nil {
+		slog.Error("invite qr encode failed", "err", err)
 		return ""
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	s.qrData = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	return s.qrData
 }
 
 func (s *Server) partyOrNil(ctx context.Context) *party.Party {
@@ -285,11 +316,22 @@ func (s *Server) joinSubmit(w http.ResponseWriter, r *http.Request) {
 	name := r.FormValue("name")
 	g, err := s.store.Join(r.Context(), p.ID, name)
 	if errors.Is(err, party.ErrNameTaken) {
-		s.render(w, r, http.StatusConflict, joinData{Invite: p.Invite, Name: name, Err: "That name is taken in this party. Pick another."})
+		s.render(w, r, http.StatusConflict, joinData{
+			Invite: p.Invite, Name: name,
+			Err: "That name is taken in this party. Pick another.",
+		})
+		return
+	}
+	if errors.Is(err, party.ErrBadName) {
+		s.render(w, r, http.StatusBadRequest, joinData{
+			Invite: p.Invite, Name: name,
+			Err: "Enter a name of 1 to 32 characters.",
+		})
 		return
 	}
 	if err != nil {
-		s.render(w, r, http.StatusBadRequest, joinData{Invite: p.Invite, Name: name, Err: "Enter a name of 1 to 32 characters."})
+		// Not the guest's fault: a bad name must not hide a broken store.
+		s.fail(w, err)
 		return
 	}
 	tok, err := s.store.NewSession(r.Context(), "guest", p.ID, g.ID)
@@ -300,6 +342,12 @@ func (s *Server) joinSubmit(w http.ResponseWriter, r *http.Request) {
 	s.setCookie(w, guestCookie, tok)
 	http.Redirect(w, r, "/room", http.StatusSeeOther)
 }
+
+// Search shows one page at a time; More asks for one page more.
+const (
+	searchPage     = 8
+	maxSearchShown = 6 * searchPage
+)
 
 // --- guest room ---
 
@@ -353,20 +401,27 @@ func (s *Server) roomSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(q) > 80 {
-		q = q[:80]
+	// Providers want a bounded query; cut on a rune boundary so a multi-byte
+	// name is not sliced into invalid UTF-8.
+	if runes := []rune(q); len(runes) > 80 {
+		q = string(runes[:80])
 	}
 	if len(q) < 2 {
 		s.render(w, r, http.StatusOK, searchData{Query: q})
 		return
 	}
-	results, err := s.catalog().Search(r.Context(), q, 20)
+	// show is how many results the caller already has; one "More" grows the
+	// request by a page. Providers page by limit, so the slice is the same call.
+	show, _ := strconv.Atoi(r.URL.Query().Get("show"))
+	show = min(max(show, 0), maxSearchShown)
+	want := show + searchPage
+	results, err := s.catalog().Search(r.Context(), q, want)
 	if err != nil {
-		log.Printf("search failed: %v", err)
+		slog.Warn("search failed", "query", q, "err", err)
 		s.render(w, r, http.StatusOK, searchData{Query: q, Err: "Search is unavailable right now."})
 		return
 	}
-	s.render(w, r, http.StatusOK, searchData{Query: q, Results: results})
+	s.render(w, r, http.StatusOK, searchData{Query: q, Results: results, More: len(results) == want})
 }
 
 func (s *Server) roomRequest(w http.ResponseWriter, r *http.Request) {
@@ -396,6 +451,9 @@ func (s *Server) roomRequest(w http.ResponseWriter, r *http.Request) {
 			Album: track.Album, DurationMs: track.DurationMs,
 		}})
 	}
+	// A song queued while nothing was playing starts by itself; with a song
+	// already parked this only nudges the engine, which leaves it alone.
+	s.engine.Wake()
 	w.Header().Set("HX-Trigger", "queue-updated")
 	s.render(w, r, http.StatusOK, noticeData{OK: true, Message: "Added " + track.Title + " to the queue."})
 }
@@ -460,15 +518,25 @@ func (s *Server) hostPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) hostHome(r *http.Request, msg string) hostHomeData {
-	d := hostHomeData{Output: s.outputName(), Err: msg}
-	if picker := s.picker(); picker.List != nil {
-		opts, err := picker.List(r.Context())
-		if err != nil {
-			d.Err = "Could not list players: " + err.Error()
-		}
-		d.Outputs = opts
+	return hostHomeData{Output: s.outputName(), Outputs: s.hostOutputs(r, nil), Err: msg}
+}
+
+// hostOutputs lists the usable players, but not while a song is current: moving
+// the output would pull audio out from under it.
+func (s *Server) hostOutputs(r *http.Request, p *party.Party) []OutputOption {
+	if p != nil && p.CurrentEntry.Valid {
+		return nil
 	}
-	return d
+	picker := s.picker()
+	if picker.List == nil {
+		return nil
+	}
+	opts, err := picker.List(r.Context())
+	if err != nil {
+		slog.Warn("listing players failed", "err", err)
+		return nil
+	}
+	return opts
 }
 
 func (s *Server) hostDashboard(w http.ResponseWriter, r *http.Request) {
@@ -500,6 +568,7 @@ func (s *Server) renderHostDash(w http.ResponseWriter, r *http.Request, status i
 		Now:     s.now(r.Context(), cur, p, nil),
 		QR:      s.qr(s.joinURL(p)),
 		Output:  s.outputName(),
+		Outputs: s.hostOutputs(r, p),
 		Err:     errMsg,
 	})
 }
@@ -548,7 +617,8 @@ func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // hostAction wraps host-only mutations: auth, party lookup, then the action.
-func (s *Server) hostAction(fn func(*http.Request, *party.Party) error) http.HandlerFunc {
+// A page fragment gets its result as a toast; a plain form keeps the redirect.
+func (s *Server) hostAction(fn func(*http.Request, *party.Party) (string, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.hostSession(r) {
 			http.Error(w, "host only", http.StatusForbidden)
@@ -559,14 +629,25 @@ func (s *Server) hostAction(fn func(*http.Request, *party.Party) error) http.Han
 			http.Redirect(w, r, "/host", http.StatusSeeOther)
 			return
 		}
-		if err := fn(r, p); err != nil {
-			log.Printf("host action: %v", err)
+		done, err := fn(r, p)
+		if err != nil {
+			slog.Warn("host action failed", "party_id", p.ID, "err", err)
+			if isHtmx(r) {
+				s.render(w, r, http.StatusConflict, noticeData{Message: actionError(err)})
+				return
+			}
 			s.renderHostDash(w, r, http.StatusConflict, actionError(err))
+			return
+		}
+		if isHtmx(r) {
+			s.render(w, r, http.StatusOK, noticeData{OK: true, Message: done})
 			return
 		}
 		http.Redirect(w, r, "/host", http.StatusSeeOther)
 	}
 }
+
+func isHtmx(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
 
 // stageQR saves where the host dragged and how they sized the invite QR.
 func (s *Server) stageQR(w http.ResponseWriter, r *http.Request) {
@@ -577,7 +658,9 @@ func (s *Server) stageQR(w http.ResponseWriter, r *http.Request) {
 	x, errX := strconv.Atoi(r.FormValue("x"))
 	y, errY := strconv.Atoi(r.FormValue("y"))
 	size, errSize := strconv.Atoi(r.FormValue("size"))
-	if errX != nil || errY != nil || errSize != nil || x < 0 || y < 0 || x > 10000 || y > 10000 || size < 60 || size > 600 {
+	notANumber := errX != nil || errY != nil || errSize != nil
+	farOffScreen := x < 0 || y < 0 || x > 10000 || y > 10000
+	if notANumber || farOffScreen || size < 60 || size > 600 {
 		http.Error(w, "bad qr geometry", http.StatusBadRequest)
 		return
 	}
@@ -595,8 +678,8 @@ func (s *Server) hostSelectOutput(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "host only", http.StatusForbidden)
 		return
 	}
-	if s.partyOrNil(r.Context()) != nil {
-		s.render(w, r, http.StatusConflict, s.hostHome(r, "End the party before changing the output."))
+	if p := s.partyOrNil(r.Context()); p != nil && p.CurrentEntry.Valid {
+		s.renderHostDash(w, r, http.StatusConflict, "End the party before changing the output.")
 		return
 	}
 	picker := s.picker()
@@ -606,7 +689,7 @@ func (s *Server) hostSelectOutput(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := picker.Select(r.Context(), r.FormValue("player"))
 	if err != nil {
-		log.Printf("select output: %v", err)
+		slog.Warn("output select failed", "player", r.FormValue("player"), "err", err)
 		s.render(w, r, http.StatusConflict, s.hostHome(r, "Could not use that output. Pick another."))
 		return
 	}
@@ -623,6 +706,8 @@ func actionError(err error) string {
 		return "That song already changed. Press Skip again."
 	case errors.Is(err, party.ErrNotRunning):
 		return "Nothing is playing right now."
+	case errors.Is(err, party.ErrNoOutput):
+		return "Pick the room output on the host page first."
 	default:
 		return "Playback did not start. Check the target and try again."
 	}
@@ -634,6 +719,11 @@ func (s *Server) hostStartParty(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "host only", http.StatusForbidden)
 		return
 	}
+	// Nothing can play without a room output, and the picker lives on this page.
+	if picker := s.picker(); picker.Name != nil && picker.Name() == "" {
+		s.render(w, r, http.StatusConflict, s.hostHome(r, "Pick the room output first."))
+		return
+	}
 	if _, err := s.store.EnsureParty(r.Context()); err != nil {
 		s.fail(w, err)
 		return
@@ -641,31 +731,46 @@ func (s *Server) hostStartParty(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/host", http.StatusSeeOther)
 }
 
-func (s *Server) hostPlay(r *http.Request, p *party.Party) error {
-	return s.engine.Resume(r.Context(), p.ID)
+func (s *Server) hostPlay(r *http.Request, p *party.Party) (string, error) {
+	if err := s.engine.Resume(r.Context(), p.ID); err != nil {
+		return "", err
+	}
+	return "Playing.", nil
 }
 
-func (s *Server) hostPause(r *http.Request, p *party.Party) error {
-	return s.engine.Pause(r.Context(), p.ID)
+func (s *Server) hostPause(r *http.Request, p *party.Party) (string, error) {
+	if err := s.engine.Pause(r.Context(), p.ID); err != nil {
+		return "", err
+	}
+	return "Paused.", nil
 }
 
-func (s *Server) hostSkip(r *http.Request, p *party.Party) error {
+func (s *Server) hostSkip(r *http.Request, p *party.Party) (string, error) {
 	// The host page sends the attempt it was showing; a missing one means "skip
 	// whatever is current" (an old page or a plain form).
 	play, _ := strconv.ParseInt(r.FormValue("play"), 10, 64)
-	return s.engine.Skip(r.Context(), p.ID, play)
+	if err := s.engine.Skip(r.Context(), p.ID, play); err != nil {
+		return "", err
+	}
+	return "Skipped.", nil
 }
 
-func (s *Server) hostEndParty(r *http.Request, p *party.Party) error {
-	return s.engine.End(r.Context(), p.ID)
+func (s *Server) hostEndParty(r *http.Request, p *party.Party) (string, error) {
+	if err := s.engine.End(r.Context(), p.ID); err != nil {
+		return "", err
+	}
+	return "Party ended.", nil
 }
 
-func (s *Server) hostRemove(r *http.Request, p *party.Party) error {
+func (s *Server) hostRemove(r *http.Request, p *party.Party) (string, error) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return s.store.Remove(r.Context(), p.ID, id, 0, true)
+	if err := s.store.Remove(r.Context(), p.ID, id, 0, true); err != nil {
+		return "", err
+	}
+	return "Removed from the queue.", nil
 }
 
 // --- stage ---
@@ -684,7 +789,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, comp
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := comp.Render(r.Context(), w); err != nil {
-		log.Printf("render: %v", err)
+		slog.Error("render failed", "path", r.URL.Path, "err", err)
 	}
 }
 
@@ -706,12 +811,14 @@ func (s *Server) outputName() string {
 		if n := name(); n != "" {
 			return n
 		}
+		// Music Assistant is configured but no player was chosen yet.
+		return "none selected"
 	}
 	return "fake player (development)"
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
-	log.Printf("error: %v", err)
+	slog.Error("request failed", "err", err)
 	http.Error(w, "something went wrong", http.StatusInternalServerError)
 }
 

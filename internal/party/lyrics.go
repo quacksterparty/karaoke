@@ -10,10 +10,7 @@ import (
 // persistence layer never imports the provider layer.
 const lyricPlainOnly = "plain_only"
 
-var (
-	ErrNotManualLyrics = errors.New("lyrics are not manual for this song")
-	ErrLyricsConflict  = errors.New("lyrics changed; try again")
-)
+var ErrNotManualLyrics = errors.New("party: lyrics are not manual for this song")
 
 // AttachLyrics stores a finished lookup, unless the entry is gone, the party
 // ended, or the requester pasted lyrics first. Returns whether it was stored.
@@ -139,10 +136,4 @@ func (s *Store) MoveLyricLine(ctx context.Context, partyID, playID int64, delta,
 	}
 	s.publish(ctx)
 	return next, cursorRev + 1, nil
-}
-
-// PartyLyricState returns the manual line cursor and its revision.
-func (s *Store) PartyLyricState(ctx context.Context, partyID int64) (line int, rev int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT lyric_line, cursor_rev FROM party WHERE id = ?`, partyID).Scan(&line, &rev)
-	return line, rev, err
 }

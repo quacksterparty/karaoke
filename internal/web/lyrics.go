@@ -3,7 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -137,7 +137,9 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 	state.QRSize = s.intSetting(r, "qr_size")
 
 	state.LyricsRevision = cur.LyricRev
-	state.Cursor, state.CursorRevision, _ = s.store.PartyLyricState(r.Context(), p.ID)
+	// The party row already carries the cursor, so the poll needs no extra read.
+	state.Cursor = int(p.LyricLine)
+	state.CursorRevision = p.CursorRev
 	payload := entryLyrics(cur)
 	state.Manual = payload.Status == lyrics.PlainOnly
 	if since != cur.LyricRev {
@@ -178,7 +180,7 @@ func (s *Server) intSetting(r *http.Request, key string) int {
 func (s *Server) writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("encode: %v", err)
+		slog.Warn("stage state encode failed", "err", err)
 	}
 }
 
@@ -279,7 +281,9 @@ func (s *Server) roomNow(w http.ResponseWriter, r *http.Request) {
 }
 
 // now is the one constructor for the now-playing view, so the room page, its
-// fragment and the host dashboard cannot drift on status or edit rights.
+// fragment and the host dashboard cannot drift on status or edit rights. The
+// position it carries is the anchor the room's lyric ticker extrapolates from
+// until the next render.
 func (s *Server) now(ctx context.Context, cur *party.Entry, p *party.Party, sess *party.Session) nowData {
 	var payload lyrics.Payload
 	if cur != nil {
@@ -289,16 +293,27 @@ func (s *Server) now(ctx context.Context, cur *party.Entry, p *party.Party, sess
 	if sess != nil {
 		guestID = sess.GuestID
 	}
-	line, _, _ := s.store.PartyLyricState(ctx, p.ID)
-	return nowData{
+	d := nowData{
 		Current: cur,
 		PlayID:  p.ActivePlay,
 		Player:  guestID,
-		Cursor:  line,
+		Cursor:  int(p.LyricLine),
 		Lines:   linesOf(cur),
+		Timed:   payload.Lines,
 		Status:  payload.Status,
+		Credit:  payload.Credit,
 		CanEdit: cur != nil && guestID != 0 && cur.GuestID == guestID,
 	}
+	if cur != nil {
+		if snap, ok := s.engine.Target().Snapshot(ctx, party.Attempt{
+			PartyID: p.ID, PlayID: p.ActivePlay, TrackID: cur.TrackID,
+			Duration: time.Duration(cur.DurationMs) * time.Millisecond,
+		}); ok {
+			d.Playing = snap.Playing
+			d.Position = snap.Position.Seconds()
+		}
+	}
+	return d
 }
 
 // linesOf returns a plain-lyric entry's lines for the manual cursor. Pasted text

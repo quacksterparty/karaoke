@@ -3,7 +3,7 @@ package lyrics
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -92,7 +92,7 @@ func (w *Worker) Enqueue(job Job) {
 	case w.jobs <- job:
 	case <-w.ctx.Done():
 	default:
-		log.Printf("lyrics: pool full, giving up on %s", job.Track.Title)
+		slog.Warn("lyrics: pool full, giving up", "track", job.Track.Title)
 		w.finish(key, Payload{Status: LookupFailed})
 	}
 }
@@ -136,11 +136,11 @@ func (w *Worker) attach(job Job, payload string) {
 	defer cancel()
 	attached, err := w.sink.AttachLyrics(ctx, job.PartyID, job.EntryID, p.Status, payload, p.Credit)
 	if err != nil {
-		log.Printf("lyrics: attach %s: %v", job.Track.Title, err)
+		slog.Error("lyrics: attach failed", "track", job.Track.Title, "entry_id", job.EntryID, "err", err)
 		return
 	}
 	if !attached {
-		log.Printf("lyrics: dropped %s for entry %d (removed or pasted)", job.Track.Title, job.EntryID)
+		slog.Debug("lyrics: result dropped", "track", job.Track.Title, "entry_id", job.EntryID)
 	}
 }
 

@@ -167,7 +167,7 @@ func fixture(t Track) Payload {
 	}
 	if t.Title == "Wonderwall" {
 		// Plain-only fixture: no timing, manual lines from a phone.
-		return Payload{Status: PlainOnly, Credit: "fixture", Plain: "Today is gonna be the day\nThat they're gonna throw it back to you\nBy now you should've somehow\nRealised what you gotta do"}
+		return Payload{Status: PlainOnly, Credit: "fixture", Plain: wonderwallPlain}
 	}
 	words := func(text string, start float64, step float64) []Word {
 		var out []Word
@@ -179,18 +179,25 @@ func fixture(t Track) Payload {
 		}
 		return out
 	}
+	wrap := "This is the first line, and it is long enough to wrap on a narrow stage column"
+	ring := "after the gap the ring fills up"
 	return Payload{
 		Status: Timed,
 		Words:  true,
 		Credit: "fixture",
 		Lines: []Line{
-			{Start: 8, End: 13, Text: "This is the first line, and it is long enough to wrap on a narrow stage column", Words: words("This is the first line, and it is long enough to wrap on a narrow stage column", 8, 0.2)},
+			{Start: 8, End: 13, Text: wrap, Words: words(wrap, 8, 0.2)},
 			{Start: 13, End: 16, Text: "second line, short", Words: words("second line, short", 13, 0.35)},
 			{Start: 16, End: 18, Text: "and a line for the lead voice", Group: 1},
 			{Start: 16.2, End: 18, Text: "(backing vocal together)", Group: 1},
 			// A known gap of 6 s before the next line, to exercise the ring.
-			{Start: 24, End: 30, Text: "after the gap the ring fills up", Words: words("after the gap the ring fills up", 24, 0.3)},
+			{Start: 24, End: 30, Text: ring, Words: words(ring, 24, 0.3)},
 			{Start: 30, End: 34, Text: "last timed line"},
 		},
 	}
 }
+
+const wonderwallPlain = `Today is gonna be the day
+That they're gonna throw it back to you
+By now you should've somehow
+Realised what you gotta do`

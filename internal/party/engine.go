@@ -3,7 +3,7 @@ package party
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -18,10 +18,16 @@ type Engine struct {
 	mu      sync.Mutex
 	target  Target
 	swapped chan struct{}
+	wake    chan struct{}
 }
 
 func NewEngine(store *Store, target Target) *Engine {
-	return &Engine{store: store, target: target, swapped: make(chan struct{}, 1)}
+	return &Engine{
+		store:   store,
+		target:  target,
+		swapped: make(chan struct{}, 1),
+		wake:    make(chan struct{}, 1),
+	}
 }
 
 // Target exposes the fixed playback destination for sampling.
@@ -43,7 +49,7 @@ func (e *Engine) SetTarget(t Target) {
 	}
 }
 
-// Run drains natural-end reports until ctx is cancelled.
+// Run drains natural-end reports and queue nudges until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) {
 	for {
 		t := e.Target()
@@ -51,20 +57,49 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-e.swapped:
+		case <-e.wake:
+			e.autostart(ctx)
 		case ev := <-t.Events():
 			e.ended(ctx, ev)
 		}
 	}
 }
 
+// Wake asks the engine to start the queue head when nothing is playing. It
+// never blocks the request that queued the song, and repeated asks coalesce.
+func (e *Engine) Wake() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// autostart plays a song that arrived while the queue was empty: the first
+// request of the night should not wait for the host. A parked attempt is left
+// alone, so a pause the host asked for is never overridden.
+func (e *Engine) autostart(ctx context.Context) {
+	p, err := e.store.Party(ctx)
+	if err != nil || p == nil || p.CurrentEntry.Valid {
+		return
+	}
+	if err := e.Resume(ctx, p.ID); err != nil {
+		slog.Error("engine: autostart failed", "party_id", p.ID, "err", err)
+	}
+}
+
 func (e *Engine) ended(ctx context.Context, ev Event) {
 	p, err := e.store.Party(ctx)
-	if err != nil || p.ID != ev.PartyID || p.ActivePlay != ev.PlayID {
-		log.Printf("engine: ignoring event %+v (party %v err %v)", ev, p, err)
-		return // stale or duplicate terminal event
+	if err != nil {
+		slog.Warn("engine: party lookup failed for end event", "play_id", ev.PlayID, "err", err)
+		return
+	}
+	// A late or duplicate terminal event for an attempt that already advanced.
+	if p.ID != ev.PartyID || p.ActivePlay != ev.PlayID {
+		slog.Debug("engine: ignoring stale end event", "party_id", p.ID, "play_id", ev.PlayID, "active_play", p.ActivePlay)
+		return
 	}
 	if err := e.advance(ctx, p, EntryFinished, true); err != nil {
-		log.Printf("engine: advance after end failed: %v", err)
+		slog.Error("engine: advance after end failed", "party_id", p.ID, "err", err)
 	}
 }
 
@@ -144,7 +179,8 @@ func (e *Engine) Skip(ctx context.Context, partyID, expectPlay int64) error {
 }
 
 func (e *Engine) End(ctx context.Context, partyID int64) error {
-	if err := e.Target().Stop(ctx); err != nil {
+	// No output selected is not a failure to stop: clear the party anyway.
+	if err := e.Target().Stop(ctx); err != nil && !errors.Is(err, ErrNoOutput) {
 		// Still clear the party: a check that cannot stop the room must not
 		// keep the invite alive.
 		_ = e.store.EndParty(ctx, partyID)

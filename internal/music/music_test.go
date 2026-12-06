@@ -1,7 +1,6 @@
 package music
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,29 +11,33 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	"quackster/internal/catalog"
 	"quackster/internal/party"
 )
 
 type fakeMA struct {
-	mu       sync.Mutex
-	state    string
-	ended    bool
-	elapsed  float64
-	uri      string
-	itemID   string
-	itemSeq  int
-	items    int
-	player   player
-	extra    []player
-	grouped  bool
-	unavail  bool
-	calls    []string
-	search   []track
-	failOn   map[string]bool
-	queueID  string
-	tidalID  string
-	reported []string
+	mu      sync.Mutex
+	state   string
+	ended   bool
+	elapsed float64
+	uri     string
+	itemID  string
+	itemSeq int
+	items   int
+	player  player
+	extra   []player
+	grouped bool
+	unavail bool
+	calls   []string
+	search  []track
+	failOn  map[string]bool
+	queueID string
+
+	queueMismatch bool
+	tidalID       string
+	reported      []string
 }
 
 func newFakeMA() *fakeMA {
@@ -92,6 +95,9 @@ func (f *fakeMA) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		queueID := f.queueID
 		if requested, ok := req.Args["queue_id"].(string); ok && f.knownPlayer(requested) {
 			queueID = requested // each real player has a queue with its own id
+		}
+		if f.queueMismatch {
+			queueID = "someone-elses-queue"
 		}
 		q := playerQueue{QueueID: queueID, State: f.state, Ended: f.ended, ElapsedTime: f.elapsed,
 			Items: f.items, RepeatMode: "off"}
@@ -164,7 +170,7 @@ func open(t *testing.T, f *fakeMA) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(srv.Close)
-	c, err := Open(context.Background(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"})
+	c, err := Open(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +178,7 @@ func open(t *testing.T, f *fakeMA) *Client {
 }
 
 func TestOpenValidatesFixedTarget(t *testing.T) {
+	t.Parallel()
 	for name, mutate := range map[string]func(*fakeMA){
 		"unknown player": func(f *fakeMA) { f.player.PlayerID = "other" },
 		"unavailable":    func(f *fakeMA) { f.unavail = true },
@@ -182,25 +189,28 @@ func TestOpenValidatesFixedTarget(t *testing.T) {
 			mutate(f)
 			srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 			defer srv.Close()
-			if _, err := Open(context.Background(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"}); err == nil {
+			if _, err := Open(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"}); err == nil {
 				t.Fatal("expected startup to reject this target")
 			}
 		})
 	}
 
-	// A queue id that does not belong to the fixed player is refused.
+	// MA answering with someone else's queue is refused: the queue must be the
+	// player's own, or playback would land on another device.
 	f := newFakeMA()
+	f.queueMismatch = true
 	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	defer srv.Close()
-	if _, err := Open(context.Background(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1", QueueID: "elsewhere"}); err == nil {
+	if _, err := Open(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"}); err == nil {
 		t.Fatal("expected startup to reject a foreign queue id")
 	}
 }
 
 func TestSearchMapsTrustedTracksOnly(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	c := open(t, f)
-	tracks, err := c.Search(context.Background(), "song 2", 20)
+	tracks, err := c.Search(t.Context(), "song 2", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,20 +228,21 @@ func TestSearchMapsTrustedTracksOnly(t *testing.T) {
 		t.Fatalf("cover must come from the approved TIDAL host, got %q", got.CoverURL)
 	}
 
-	if _, err := c.Lookup(context.Background(), got.ID); err != nil {
+	if _, err := c.Lookup(t.Context(), got.ID); err != nil {
 		t.Fatalf("search result should be enqueueable: %v", err)
 	}
-	if _, err := c.Lookup(context.Background(), "tidal--x://track/999"); !errors.Is(err, catalog.ErrNotFound) {
+	if _, err := c.Lookup(t.Context(), "tidal--x://track/999"); !errors.Is(err, catalog.ErrNotFound) {
 		t.Fatalf("unsearched id must not resolve, got %v", err)
 	}
 }
 
 func TestTargetPredictsEndAndUsesEndedAsConfirmation(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	c := open(t, f)
 	tg := newTarget(t, c)
 	a := party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: 122 * time.Second}
-	if err := tg.Play(context.Background(), a); err != nil {
+	if err := tg.Play(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 
@@ -256,11 +267,12 @@ func TestTargetPredictsEndAndUsesEndedAsConfirmation(t *testing.T) {
 }
 
 func TestTargetIgnoresUnrelatedPlayback(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	c := open(t, f)
 	tg := newTarget(t, c)
 	a := party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: 60 * time.Second}
-	if err := tg.Play(context.Background(), a); err != nil {
+	if err := tg.Play(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
@@ -275,11 +287,12 @@ func TestTargetIgnoresUnrelatedPlayback(t *testing.T) {
 }
 
 func TestTargetNoEndWhilePaused(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	c := open(t, f)
 	tg := newTarget(t, c)
 	a := party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: 120 * time.Second}
-	if err := tg.Play(context.Background(), a); err != nil {
+	if err := tg.Play(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 	f.set("idle", 30, false) // paused, as MA reports it
@@ -291,11 +304,12 @@ func TestTargetNoEndWhilePaused(t *testing.T) {
 }
 
 func TestResumeRestartsWhenQueueWasReplaced(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	c := open(t, f)
 	tg := newTarget(t, c)
 	a := party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: 60 * time.Second}
-	if err := tg.Play(context.Background(), a); err != nil {
+	if err := tg.Play(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 
@@ -303,7 +317,7 @@ func TestResumeRestartsWhenQueueWasReplaced(t *testing.T) {
 	// Another source took the queue: new item id and uri.
 	f.uri, f.itemID, f.state, f.ended, f.elapsed = "tidal--x://track/other", "external", "playing", false, 12
 	f.mu.Unlock()
-	if err := tg.Resume(context.Background(), a); err != nil {
+	if err := tg.Resume(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 	state, uri, calls := f.snapshot()
@@ -316,12 +330,13 @@ func TestResumeRestartsWhenQueueWasReplaced(t *testing.T) {
 }
 
 func TestReconcileStopsOnlyOurLeftoverTrack(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	c := open(t, f)
 	f.mu.Lock()
 	f.uri, f.state = "tidal--x://track/1", "playing"
 	f.mu.Unlock()
-	if err := c.Reconcile(context.Background(), "tidal--x://track/1"); err != nil {
+	if err := c.Reconcile(t.Context(), "tidal--x://track/1"); err != nil {
 		t.Fatal(err)
 	}
 	if state, _, _ := f.snapshot(); state != "idle" {
@@ -331,7 +346,7 @@ func TestReconcileStopsOnlyOurLeftoverTrack(t *testing.T) {
 	f.mu.Lock()
 	f.uri, f.state = "tidal--x://track/other", "playing"
 	f.mu.Unlock()
-	if err := c.Reconcile(context.Background(), "tidal--x://track/1"); err != nil {
+	if err := c.Reconcile(t.Context(), "tidal--x://track/1"); err != nil {
 		t.Fatal(err)
 	}
 	if state, _, _ := f.snapshot(); state != "playing" {
@@ -340,6 +355,7 @@ func TestReconcileStopsOnlyOurLeftoverTrack(t *testing.T) {
 }
 
 func TestSwitcherMovesBetweenUsablePlayers(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	f.extra = []player{
 		{PlayerID: "p2", DisplayName: "Kitchen", Available: true},
@@ -348,11 +364,12 @@ func TestSwitcherMovesBetweenUsablePlayers(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	defer srv.Close()
-	sw, err := NewSwitcher(context.Background(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"})
+	sw, err := NewSwitcher(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts, err := sw.Players(context.Background())
+	t.Cleanup(sw.Close)
+	opts, err := sw.Players(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,11 +377,11 @@ func TestSwitcherMovesBetweenUsablePlayers(t *testing.T) {
 		t.Fatalf("usable outputs = %+v, want grouped/offline filtered", opts)
 	}
 	for _, bad := range []string{"p3", "p4", "nope"} {
-		if _, err := sw.Select(context.Background(), bad); !errors.Is(err, ErrUnknownPlayer) {
+		if _, err := sw.Select(t.Context(), bad); !errors.Is(err, ErrUnknownPlayer) {
 			t.Fatalf("selecting %q should be refused, got %v", bad, err)
 		}
 	}
-	if _, err := sw.Select(context.Background(), "p2"); err != nil {
+	if _, err := sw.Select(t.Context(), "p2"); err != nil {
 		t.Fatal(err)
 	}
 	if sw.Name() != "Kitchen" {
@@ -375,12 +392,45 @@ func TestSwitcherMovesBetweenUsablePlayers(t *testing.T) {
 	}
 }
 
+// The host picks the room output in the UI, so a switcher must come up without
+// one: search works, nothing can play, and Select binds the queue.
+func TestSwitcherStartsWithoutAPlayer(t *testing.T) {
+	t.Parallel()
+	f := newFakeMA()
+	f.extra = []player{{PlayerID: "p2", DisplayName: "Kitchen", Available: true}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	t.Cleanup(srv.Close)
+
+	sw, err := NewSwitcher(t.Context(), Config{URL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatalf("open without a player: %v", err)
+	}
+	t.Cleanup(sw.Close)
+	if sw.Target() != nil {
+		t.Fatal("a playback target exists before a player is picked")
+	}
+	if sw.Name() != "" {
+		t.Fatalf("switcher name = %q, want empty", sw.Name())
+	}
+	opts, err := sw.Players(t.Context())
+	if err != nil || len(opts) != 2 {
+		t.Fatalf("players = %+v, %v", opts, err)
+	}
+	if _, err := sw.Select(t.Context(), "p2"); err != nil {
+		t.Fatalf("select after start: %v", err)
+	}
+	if sw.Target() == nil || sw.Name() != "Kitchen" {
+		t.Fatalf("after select: target=%v name=%q", sw.Target(), sw.Name())
+	}
+}
+
 func TestProviderFailureIsReportedNotSwallowed(t *testing.T) {
+	t.Parallel()
 	f := newFakeMA()
 	f.failOn["player_queues/play_media"] = true
 	c := open(t, f)
 	tg := newTarget(t, c)
-	err := tg.Play(context.Background(), party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: time.Minute})
+	err := tg.Play(t.Context(), party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: time.Minute})
 	if err == nil {
 		t.Fatal("play failure must surface to the engine")
 	}
@@ -396,4 +446,10 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// TestMain fails the package when a test leaves a goroutine behind: targets,
+// workers and their provider clients all own one.
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }

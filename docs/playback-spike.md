@@ -17,10 +17,11 @@ order and never enqueues more than one item in MA.
 | Provider | TIDAL, instance `tidal--JX9pf84h`, available |
 | Player | `l3G4Gt_Yt9wvnOv4eg0Gzatv4Gce-rYV-EbZMXGLFWI`, "Web (Firefox on Linux)", provider `sendspin`, non-grouped, `available=true` |
 | Queue | Same id as the player; repeat `off`, autoplay `false`, shuffle `false` |
-| Client | `go run ./cmd/maspike` (HTTP JSON-RPC, no WebSocket) |
+| Client | `go run ./cmd/maspike` (HTTP JSON-RPC, no WebSocket) — that spike CLI has since been removed |
 
 ## Verified with `maspike e2e`
 
+The spike CLI is gone; the numbers below are what it reported while it existed.
 `maspike e2e -full -track "song 2 blur"` — 14/14 checks pass.
 
 | Check | Result |

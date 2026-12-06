@@ -389,14 +389,18 @@ function aimY(index) {
   if (index < 0) {
     const first = view.ui.track.children[0];
     if (!first) return view.targetY;
-    return view.ui.viewport.clientHeight * ANCHOR_RATIO - first.offsetHeight / 2;
+    // A lone placeholder message is centred; lyric lines wait at the anchor
+    // because the upcoming lines need the room below.
+    if (!first.classList.contains("placeholder")) {
+      return view.ui.viewport.clientHeight * ANCHOR_RATIO - first.offsetHeight / 2;
+    }
+    index = 0;
   }
   const node = view.ui.track.children[index];
   if (!node) return view.targetY;
-  const gap = parseFloat(getComputedStyle(view.ui.track).rowGap || "0") || 0;
-  let top = 0;
-  for (let i = 0; i < index; i++) top += view.ui.track.children[i].offsetHeight + gap;
-  return -(top + node.offsetHeight / 2 - view.ui.viewport.clientHeight / 2);
+  // offsetTop is measured inside the positioned track, the box a transform
+  // moves, so a child's own margins are included instead of skewing the aim.
+  return -(node.offsetTop + node.offsetHeight / 2 - view.ui.viewport.clientHeight / 2);
 }
 
 function applyY() {

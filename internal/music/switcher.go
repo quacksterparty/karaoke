@@ -1,6 +1,7 @@
 package music
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -32,16 +33,20 @@ func NewSwitcher(ctx context.Context, cfg Config) (*Switcher, error) {
 	return s, nil
 }
 
-// open replaces the backend. The previous target stops sampling.
+// open replaces the backend. The previous target stops sampling. Without a
+// player id there is no queue to own, so the switcher holds a search-only
+// client and no target until the host picks one.
 func (s *Switcher) open(ctx context.Context, playerID string) error {
 	cfg := s.base
-	cfg.PlayerID = playerID
-	cfg.QueueID = "" // a queue id belongs to one player and never travels with it
+	cfg.PlayerID = playerID // the queue follows the player, so there is nothing else to carry
 	c, err := Open(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	newTarget := NewTarget(c)
+	var newTarget *Target
+	if playerID != "" {
+		newTarget = NewTarget(c)
+	}
 
 	s.mu.Lock()
 	old := s.target
@@ -59,6 +64,7 @@ func (s *Switcher) Catalog() *Client {
 	return s.client
 }
 
+// Target is nil until the host picks a player.
 func (s *Switcher) Target() *Target {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -82,6 +88,17 @@ func (s *Switcher) Reconcile(ctx context.Context, trackID string) error {
 	return c.Reconcile(ctx, trackID)
 }
 
+// Close stops the active target from sampling. open keeps the swap path tidy;
+// this covers the last target and shutdown.
+func (s *Switcher) Close() {
+	s.mu.Lock()
+	t := s.target
+	s.mu.Unlock()
+	if t != nil {
+		t.Close()
+	}
+}
+
 // Players lists usable targets: available and not grouped.
 func (s *Switcher) Players(ctx context.Context) ([]PlayerOption, error) {
 	s.mu.Lock()
@@ -96,7 +113,7 @@ func (s *Switcher) Players(ctx context.Context) ([]PlayerOption, error) {
 		if !p.Available || len(p.GroupMembers) > 0 {
 			continue
 		}
-		out = append(out, PlayerOption{ID: p.PlayerID, Name: firstNonEmpty(p.DisplayName, p.Name)})
+		out = append(out, PlayerOption{ID: p.PlayerID, Name: cmp.Or(p.DisplayName, p.Name)})
 	}
 	return out, nil
 }

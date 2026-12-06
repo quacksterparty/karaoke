@@ -18,8 +18,8 @@ spec for intent, this for state.
 
 ### What exists in the repo
 
-- `cmd/quackster/` — the app. `cmd/maspike/` — the milestone-0 spike CLI (`probe`,
-  `search`, `play`, `state`, `pause|resume|stop|skip`, `seek`, `clear`, `watch`, `e2e -full`).
+- `cmd/quackster/` — the app. The milestone-0 spike CLI (`cmd/maspike`) was removed
+  once `internal/music` replaced it; `docs/playback-spike.md` keeps its evidence.
 - `internal/party/` — schema, store, queue invariants, engine (play IDs, stale-event
   guard), fake target.
 - `internal/music/` — MA client, playback target, switcher (host-side output choice).
@@ -50,8 +50,8 @@ node --test internal/web/static/lyrics.test.js internal/web/static/events.test.j
 ```
 
 Config: `PUBLIC_URL`, `LISTEN_ADDR`, `DATA_DIR`, `HOST_SECRET`, `MA_URL`, `MA_TOKEN`,
-`MA_PLAYER_ID`, `MA_QUEUE_ID`. Token files live outside the repo
-(`~/.config/quackster/ma.env`).
+`MA_PLAYER_ID` (optional default; the host picks the output in the UI). Token
+files live outside the repo (`~/.config/quackster/ma.env`).
 
 ### Checks last run (2026-12-06)
 

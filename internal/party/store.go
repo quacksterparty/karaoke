@@ -1,3 +1,6 @@
+// Package party owns the one active party: its guests, request queue, playback
+// attempt and the SQLite persistence behind them. Every write goes through one
+// connection, so each check-then-act transition is atomic without retry loops.
 package party
 
 import (
@@ -19,17 +22,17 @@ import (
 var schemaSQL string
 
 var (
-	ErrNoParty        = errors.New("no party")
-	ErrGuestNotFound  = errors.New("guest not found")
-	ErrNameTaken      = errors.New("name taken")
-	ErrBadName        = errors.New("invalid name")
-	ErrTooManyWaiting = errors.New("too many waiting requests")
-	ErrDuplicateSong  = errors.New("song already queued")
-	ErrNotYourEntry   = errors.New("not your request")
-	ErrBoostSpent     = errors.New("boost already used")
-	ErrNotWaiting     = errors.New("request is not waiting")
-	ErrNotRunning     = errors.New("party not running")
-	ErrStale          = errors.New("stale playback attempt")
+	ErrNoParty        = errors.New("party: no party")
+	ErrGuestNotFound  = errors.New("party: guest not found")
+	ErrNameTaken      = errors.New("party: name taken")
+	ErrBadName        = errors.New("party: invalid name")
+	ErrTooManyWaiting = errors.New("party: too many waiting requests")
+	ErrDuplicateSong  = errors.New("party: song already queued")
+	ErrNotYourEntry   = errors.New("party: not your request")
+	ErrBoostSpent     = errors.New("party: boost already used")
+	ErrNotWaiting     = errors.New("party: request is not waiting")
+	ErrNotRunning     = errors.New("party: not running")
+	ErrStale          = errors.New("party: stale playback attempt")
 )
 
 type Store struct {
@@ -44,6 +47,10 @@ type Party struct {
 	CurrentEntry sql.NullInt64
 	ActivePlay   int64
 	Revision     int64
+	// LyricLine and CursorRev are the manual lyric cursor, read with the party
+	// so the stage poll does not need a second query for them.
+	LyricLine int64
+	CursorRev int64
 }
 
 type Guest struct {
@@ -204,7 +211,7 @@ func (s *Store) EnsureParty(ctx context.Context) (*Party, error) {
 	return p, nil
 }
 
-const partyCols = `id, invite, state, current_entry, active_play, revision`
+const partyCols = `id, invite, state, current_entry, active_play, revision, lyric_line, cursor_rev`
 
 // queryRower is satisfied by both *sql.DB and *sql.Tx, so callers read a party
 // the same way inside and outside a transaction.
@@ -230,7 +237,7 @@ type rowScanner interface{ Scan(...any) error }
 
 func scanParty(row rowScanner) (*Party, error) {
 	var p Party
-	err := row.Scan(&p.ID, &p.Invite, &p.State, &p.CurrentEntry, &p.ActivePlay, &p.Revision)
+	err := row.Scan(&p.ID, &p.Invite, &p.State, &p.CurrentEntry, &p.ActivePlay, &p.Revision, &p.LyricLine, &p.CursorRev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoParty
 	}
@@ -346,12 +353,6 @@ func (s *Store) LookupSession(ctx context.Context, tok string) (*Session, bool) 
 	return &sess, true
 }
 
-func (s *Store) DropSession(ctx context.Context, tok string) {
-	if tok != "" {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM session WHERE token_hash = ?`, hashToken(tok))
-	}
-}
-
 func (s *Store) GuestByID(ctx context.Context, id int64) (*Guest, error) {
 	var g Guest
 	err := s.db.QueryRowContext(ctx, `SELECT id, party_id, name, boost_spent FROM guest WHERE id = ?`, id).
@@ -373,12 +374,16 @@ func (s *Store) Join(ctx context.Context, partyID int64, name string) (*Guest, e
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO guest (party_id, name, name_key) VALUES (?, ?, ?)`, partyID, name, key)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		// Matching the column names, not just "UNIQUE", keeps a different
+		// constraint from being reported as a taken name.
+		if strings.Contains(err.Error(), "guest.name_key") {
 			return nil, ErrNameTaken
 		}
 		return nil, err
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT id, party_id, name, boost_spent FROM guest WHERE party_id = ? AND name_key = ?`, partyID, key)
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, party_id, name, boost_spent FROM guest WHERE party_id = ? AND name_key = ?`,
+		partyID, key)
 	var g Guest
 	if err := row.Scan(&g.ID, &g.PartyID, &g.Name, &g.BoostSpent); err != nil {
 		return nil, err

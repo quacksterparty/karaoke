@@ -1,7 +1,11 @@
+// Package music is the one Music Assistant integration: a search catalogue and
+// the fixed playback queue behind party.Target. Nothing here selects an output
+// at play time.
 package music
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,7 +39,6 @@ type Config struct {
 	URL      string
 	Token    string
 	PlayerID string
-	QueueID  string
 }
 
 const (
@@ -44,41 +47,24 @@ const (
 )
 
 func Open(ctx context.Context, cfg Config) (*Client, error) {
-	if cfg.URL == "" || cfg.Token == "" || cfg.PlayerID == "" {
-		return nil, errors.New("MA_URL, MA_TOKEN and MA_PLAYER_ID must be set")
+	if cfg.URL == "" || cfg.Token == "" {
+		return nil, errors.New("MA_URL and MA_TOKEN must be set")
 	}
 	c := &Client{
 		base:     strings.TrimRight(cfg.URL, "/"),
 		token:    cfg.Token,
 		playerID: cfg.PlayerID,
-		queueID:  cfg.QueueID,
+		queueID:  cfg.PlayerID, // a player's queue is always its own id
 		hc:       &http.Client{Timeout: 20 * time.Second},
 		cache:    map[string]catalog.Track{},
 	}
-	if c.queueID == "" {
-		c.queueID = cfg.PlayerID
-	}
 
-	var players []player
-	if err := c.call(ctx, "players/all", nil, &players); err != nil {
-		return nil, err
-	}
-	found := false
-	for _, p := range players {
-		if p.PlayerID != c.playerID {
-			continue
+	// The player is optional: a client without one still authenticates and can
+	// search, so the host can pick the room output on the host page.
+	if c.playerID != "" {
+		if err := c.bindPlayer(ctx); err != nil {
+			return nil, err
 		}
-		found = true
-		c.playerName = firstNonEmpty(p.DisplayName, p.Name)
-		if !p.Available {
-			return nil, fmt.Errorf("MA player %q is not available; open the target first", c.playerName)
-		}
-		if len(p.GroupMembers) > 0 {
-			return nil, fmt.Errorf("MA player %q is grouped; Quackster needs a dedicated, non-grouped target", c.playerName)
-		}
-	}
-	if !found {
-		return nil, fmt.Errorf("MA player %q not found on %s", c.playerID, c.base)
 	}
 
 	var provs []provider
@@ -93,6 +79,9 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if c.tidalID == "" {
 		return nil, errors.New("no available TIDAL provider on this Music Assistant server")
 	}
+	if c.playerID == "" {
+		return c, nil
+	}
 
 	q, err := c.queue(ctx)
 	if err != nil {
@@ -105,6 +94,29 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// bindPlayer resolves the fixed player and refuses a target that cannot hold a
+// dedicated queue.
+func (c *Client) bindPlayer(ctx context.Context) error {
+	var players []player
+	if err := c.call(ctx, "players/all", nil, &players); err != nil {
+		return err
+	}
+	for _, p := range players {
+		if p.PlayerID != c.playerID {
+			continue
+		}
+		c.playerName = cmp.Or(p.DisplayName, p.Name)
+		if !p.Available {
+			return fmt.Errorf("MA player %q is not available; open the target first", c.playerName)
+		}
+		if len(p.GroupMembers) > 0 {
+			return fmt.Errorf("MA player %q is grouped; Quackster needs a dedicated, non-grouped target", c.playerName)
+		}
+		return nil
+	}
+	return fmt.Errorf("MA player %q not found on %s", c.playerID, c.base)
 }
 
 func (c *Client) PlayerName() string { return c.playerName }
@@ -175,10 +187,12 @@ func (c *Client) playOne(ctx context.Context, uri string) error {
 }
 
 func (c *Client) neutralise(ctx context.Context) error {
-	if err := c.call(ctx, "player_queues/repeat", map[string]any{"queue_id": c.queueID, "repeat_mode": "off"}, nil); err != nil {
+	repeatOff := map[string]any{"queue_id": c.queueID, "repeat_mode": "off"}
+	if err := c.call(ctx, "player_queues/repeat", repeatOff, nil); err != nil {
 		return fmt.Errorf("repeat off: %w", err)
 	}
-	if err := c.call(ctx, "player_queues/autoplay", map[string]any{"queue_id": c.queueID, "autoplay_enabled": false}, nil); err != nil {
+	autoplayOff := map[string]any{"queue_id": c.queueID, "autoplay_enabled": false}
+	if err := c.call(ctx, "player_queues/autoplay", autoplayOff, nil); err != nil {
 		return fmt.Errorf("autoplay off: %w", err)
 	}
 	q, err := c.queue(ctx)
@@ -186,7 +200,8 @@ func (c *Client) neutralise(ctx context.Context) error {
 		return err
 	}
 	if q.ShuffleEnabled {
-		if err := c.call(ctx, "player_queues/shuffle", map[string]any{"queue_id": c.queueID, "shuffle_enabled": false}, nil); err != nil {
+		shuffleOff := map[string]any{"queue_id": c.queueID, "shuffle_enabled": false}
+		if err := c.call(ctx, "player_queues/shuffle", shuffleOff, nil); err != nil {
 			return fmt.Errorf("shuffle off: %w", err)
 		}
 	}
@@ -359,15 +374,6 @@ func coverURL(images []image) string {
 		host := strings.ToLower(u.Hostname())
 		if host == "tidal.com" || strings.HasSuffix(host, ".tidal.com") {
 			return u.String()
-		}
-	}
-	return ""
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
 		}
 	}
 	return ""

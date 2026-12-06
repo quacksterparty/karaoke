@@ -5,6 +5,7 @@ import (
 
 	templpkg "github.com/a-h/templ"
 
+	"quackster/internal/lyrics"
 	"quackster/internal/party"
 )
 
@@ -24,6 +25,7 @@ templ page(title string) {
 		</head>
 		<body>
 			{ children... }
+			<div id="toasts" class="toasts" aria-live="polite"></div>
 		</body>
 	</html>
 }
@@ -45,16 +47,18 @@ templ joinPage(d joinData) {
 	}
 }
 
+// notice is one toast: the stack is fixed bottom-right and clears itself.
 templ notice(d noticeData) {
 	if d.OK {
-		<p class="ok" role="status">{ d.Message }</p>
+		<div class="toast toast-ok" role="status">{ d.Message }</div>
 	} else {
-		<p class="error" role="alert">{ d.Message }</p>
+		<div class="toast toast-err" role="alert">{ d.Message }</div>
 	}
 }
 
 templ roomPage(d roomData) {
 	@page("Quackster") {
+		<script type="module" src={ "/static/room.js?v=" + assetVersion }></script>
 		<main class="sheet" data-events-kind="room" data-events-since={ strconv.FormatInt(d.Party.Revision, 10) }>
 			<header class="bar">
 				<h1>Quackster</h1>
@@ -72,7 +76,6 @@ templ roomPage(d roomData) {
 					hx-get="/room/search" hx-trigger="input changed delay:350ms" hx-target="#results" hx-swap="innerHTML"/>
 				<div id="results"></div>
 			</section>
-			<div id="flash" class="flash"></div>
 			<section class="card">
 				<p class="eyebrow">Queue</p>
 				<div id="queue" hx-get="/room/queue" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
@@ -102,13 +105,17 @@ templ searchResults(d searchData) {
 						<strong>{ t.Title }</strong>
 						<span class="muted">{ t.Artist } · { msToClock(t.DurationMs) }</span>
 					</div>
-					<form hx-post="/room/requests" hx-target="#flash" hx-swap="innerHTML">
+					<form hx-post="/room/requests" hx-target="#toasts" hx-swap="beforeend">
 						<input type="hidden" name="track" value={ t.ID }/>
 						<button type="submit" class="small">Add</button>
 					</form>
 				</li>
 			}
 		</ul>
+		if d.More {
+			<button type="button" class="small ghost more" hx-get={ searchURL(d.Query, len(d.Results)) }
+				hx-target="#results" hx-swap="innerHTML">More</button>
+		}
 	}
 }
 
@@ -120,6 +127,9 @@ templ queueList(d queueData) {
 			for _, e := range d.Queue {
 				<li class={ entryClass(e) }>
 					<div class="who">{ e.GuestName }</div>
+					if e.CoverURL != "" {
+						<img class="thumb" src={ templpkg.SafeURL(e.CoverURL) } alt="" width="40" height="40" loading="lazy"/>
+					}
 					<div class="song">
 						<strong>{ e.Title }</strong>
 						<span class="muted">{ e.Artist }</span>
@@ -128,7 +138,7 @@ templ queueList(d queueData) {
 						<span class="pill boost">boosted</span>
 					}
 					if e.State == party.EntryWaiting && e.GuestID == d.Me && !d.Spent {
-						<form hx-post={ boostPath(e.ID) } hx-target="#flash" hx-swap="innerHTML">
+						<form hx-post={ boostPath(e.ID) } hx-target="#toasts" hx-swap="beforeend">
 							<button type="submit" class="small ghost">Boost</button>
 						</form>
 					}
@@ -154,6 +164,21 @@ templ hostLogin(d hostLoginData) {
 	}
 }
 
+// outputChoices lists the usable players; the current one is marked, not a button.
+templ outputChoices(current string, opts []OutputOption) {
+	for _, o := range opts {
+		<form method="post" action="/host/output" class="output-row">
+			<input type="hidden" name="player" value={ o.ID }/>
+			<span class="grow">{ o.Name }</span>
+			if o.Name == current {
+				<span class="pill">selected</span>
+			} else {
+				<button type="submit" class="small ghost">Use</button>
+			}
+		</form>
+	}
+}
+
 templ hostHome(d hostHomeData) {
 	@page("Quackster host") {
 		<main class="sheet narrow">
@@ -165,18 +190,8 @@ templ hostHome(d hostHomeData) {
 				<p class="eyebrow">Room output</p>
 				<p class="muted small">Playing on: { d.Output }</p>
 				if len(d.Outputs) > 0 {
-					<p class="muted small">Pick the fixed player for the next party. Playback never moves to another output mid-party.</p>
-					for _, o := range d.Outputs {
-						<form method="post" action="/host/output" class="output-row">
-							<input type="hidden" name="player" value={ o.ID }/>
-							<span class="grow">{ o.Name }</span>
-							if o.Name == d.Output {
-								<span class="pill">selected</span>
-							} else {
-								<button type="submit" class="small ghost">Use</button>
-							}
-						</form>
-					}
+					<p class="muted small">Pick the fixed player. Playback never moves to another output while a song is current.</p>
+					@outputChoices(d.Output, d.Outputs)
 				}
 			</section>
 			<p class="muted">Starting a party creates a fresh invite and queues.</p>
@@ -196,7 +211,7 @@ templ hostDashboard(d hostDashData) {
 			if d.Err != "" {
 				<p class="error" role="alert">{ d.Err }</p>
 			}
-			<div id="flash" class="flash"></div>
+
 			<div id="host-live" hx-get="/host/live" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
 				@hostLive(hostLiveData{Party: d.Party, Queue: d.Queue, Now: d.Now})
 			</div>
@@ -206,7 +221,14 @@ templ hostDashboard(d hostDashData) {
 				<img class="qr" src={ templpkg.SafeURL(d.QR) } alt="Invite QR code" width="220" height="220"/>
 				<p class="muted">Open <a href="/stage">the stage</a> on the room display.</p>
 			</section>
-			<p class="muted small">Output: { d.Output }</p>
+			<section class="card">
+				<p class="eyebrow">Room output</p>
+				<p class="muted small">Playing on: { d.Output }</p>
+				if len(d.Outputs) > 0 {
+					<p class="muted small">This party has not started playing yet, so the output can still change.</p>
+					@outputChoices(d.Output, d.Outputs)
+				}
+			</section>
 		</main>
 	}
 }
@@ -223,7 +245,7 @@ templ hostLive(d hostLiveData) {
 				<input type="hidden" name="play" value={ strconv.FormatInt(d.Now.PlayID, 10) }/>
 				<button type="submit" class="ghost">Skip</button>
 			</form>
-			<form method="post" action="/host/end-party" onsubmit="return confirm('End the party and clear the queue?')">
+			<form method="post" action="/host/end-party" data-confirm="End the party and clear the queue?">
 				<button type="submit" class="danger">End party</button>
 			</form>
 		</section>
@@ -245,10 +267,12 @@ templ hostLive(d hostLiveData) {
 						@lineButton(d.Now.PlayID, -1)
 						@lineButton(d.Now.PlayID, 1)
 					</div>
-				} else if d.Now.Status != "instrumental" && d.Now.Status != "looking_up" {
+				} else if len(d.Now.Timed) > 0 {
+					<p class="muted small">Synced lyrics are on the stage.</p>
+				} else if d.Now.Status != lyrics.Instrumental && d.Now.Status != lyrics.LookingUp {
 					<p class="muted small">No timed lyrics for this one.</p>
 					<a class="small" href={ geniusURL(d.Now.Current) } target="_blank" rel="noopener noreferrer">Search Genius</a>
-					<form hx-post="/room/lyrics/paste" hx-target="#flash" hx-swap="innerHTML" class="stack">
+					<form hx-post="/room/lyrics/paste" hx-target="#toasts" hx-swap="beforeend" class="stack">
 						<textarea name="text" rows="4" maxlength="32000" placeholder="Paste lyrics, one line per row"></textarea>
 						<button type="submit" class="small">Use these lines</button>
 					</form>
@@ -270,6 +294,9 @@ templ hostQueue(queue []*party.Entry) {
 			for _, e := range queue {
 				<li class={ entryClass(e) }>
 					<div class="who">{ e.GuestName }</div>
+					if e.CoverURL != "" {
+						<img class="thumb" src={ templpkg.SafeURL(e.CoverURL) } alt="" width="40" height="40" loading="lazy"/>
+					}
 					<div class="song">
 						<strong>{ e.Title }</strong>
 						<span class="muted">{ e.Artist }</span>
@@ -278,7 +305,7 @@ templ hostQueue(queue []*party.Entry) {
 						<span class="pill boost">boosted</span>
 					}
 					if e.State == party.EntryWaiting {
-						<form method="post" action={ removePath(e.ID) }>
+						<form hx-post={ removePath(e.ID) } hx-target="#toasts" hx-swap="beforeend">
 							<button type="submit" class="small ghost">Remove</button>
 						</form>
 					}
@@ -313,7 +340,14 @@ templ nowPlaying(d nowData) {
 		</section>
 	} else {
 		<section class="card now">
-			<p class="eyebrow">Now playing</p>
+			<div class="now-top">
+				<p class="eyebrow">Now playing</p>
+				if len(d.Timed) > 0 || len(d.Lines) > 0 {
+					<!-- Per-device on purpose: whoever wants to read along shows
+					     the lyrics, everyone else keeps the card small. -->
+					<button type="button" class="small ghost" data-lyrics-toggle aria-controls="room-lyrics" aria-expanded="true">Hide lyrics</button>
+				}
+			</div>
 			<div class="now-head">
 				if d.Current.CoverURL != "" {
 					<img class="now-cover" src={ templpkg.SafeURL(d.Current.CoverURL) } alt="" width="56" height="56" loading="lazy"/>
@@ -323,32 +357,49 @@ templ nowPlaying(d nowData) {
 					<p class="muted">{ d.Current.Artist } · { d.Current.GuestName }</p>
 				</div>
 			</div>
-			if len(d.Lines) > 0 {
-				<p class="now-line">{ d.line() }</p>
-				if d.Current.GuestID == d.Player {
+			if len(d.Timed) > 0 {
+				<!-- The position is the anchor room.js extrapolates from; every
+				     refresh of this card re-anchors it. -->
+				<div class="room-lyrics" id="room-lyrics" data-mode="timed"
+					data-position={ strconv.FormatFloat(d.Position, 'f', 2, 64) }
+					data-playing={ strconv.FormatBool(d.Playing) }>
+					for _, l := range d.Timed {
+						<p class="lyric-line" data-start={ strconv.FormatFloat(l.Start, 'f', 2, 64) }>{ l.Text }</p>
+					}
+				</div>
+			} else if len(d.Lines) > 0 {
+				<div class="room-lyrics" id="room-lyrics">
+					for i, line := range d.Lines {
+						<p class={ manualLineClass(i, d.Cursor) }>{ line }</p>
+					}
+				</div>
+				if d.CanEdit {
 					<div class="controls">
 						@lineButton(d.PlayID, -1)
 						@lineButton(d.PlayID, 1)
 					</div>
 				}
-			} else if d.Status == "instrumental" {
+			} else if d.Status == lyrics.Instrumental {
 				<p class="muted small">Instrumental. Enjoy the silence solo.</p>
-			} else if d.Status == "looking_up" || d.Status == "" {
+			} else if d.Status == lyrics.LookingUp || d.Status == "" {
 				<p class="muted small">Looking up lyrics…</p>
 			} else if d.CanEdit {
-				<p class="muted small">No timed lyrics. Paste them and drive the lines from here.</p>
+				<p class="muted small">No lyrics found. Paste them and drive the lines from here.</p>
 				<a class="small" href={ geniusURL(d.Current) } target="_blank" rel="noopener noreferrer">Search Genius</a>
-				<form hx-post="/room/lyrics/paste" hx-target="#flash" hx-swap="innerHTML" class="stack">
+				<form hx-post="/room/lyrics/paste" hx-target="#toasts" hx-swap="beforeend" class="stack">
 					<textarea name="text" rows="4" maxlength="32000" placeholder="Paste lyrics, one line per row"></textarea>
 					<button type="submit" class="small">Use these lines</button>
 				</form>
+			}
+			if d.Credit != "" {
+				<p class="muted small">{ d.Credit }</p>
 			}
 		</section>
 	}
 }
 
 templ lineButton(playID, dir int64) {
-	<form hx-post="/room/lyrics/line" hx-target="#flash" hx-swap="innerHTML">
+	<form hx-post="/room/lyrics/line" hx-target="#toasts" hx-swap="beforeend">
 		<input type="hidden" name="play" value={ strconv.FormatInt(playID, 10) }/>
 		<input type="hidden" name="dir" value={ strconv.FormatInt(dir, 10) }/>
 		if dir < 0 {

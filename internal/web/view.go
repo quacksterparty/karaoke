@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"quackster/internal/catalog"
+	"quackster/internal/lyrics"
 	"quackster/internal/party"
 )
 
@@ -50,6 +51,8 @@ type searchData struct {
 	Query   string
 	Results []catalog.Track
 	Err     string
+	// More reports that the provider filled the page, so another one may exist.
+	More bool
 }
 
 func (d searchData) Render(ctx context.Context, w io.Writer) error {
@@ -88,6 +91,8 @@ type hostDashData struct {
 	Now     nowData
 	QR      string
 	Output  string
+	// Outputs is empty while a song is current: the output cannot change then.
+	Outputs []OutputOption
 	Err     string
 }
 
@@ -116,9 +121,15 @@ type nowData struct {
 	PlayID  int64
 	Player  int64
 	Cursor  int
-	Lines   []string
-	Status  string
-	CanEdit bool
+	// Lines are plain lyrics, one per manual cursor step; Timed holds the
+	// synced lines the room ticker follows.
+	Lines    []string
+	Timed    []lyrics.Line
+	Status   string
+	Credit   string
+	Playing  bool
+	Position float64
+	CanEdit  bool
 }
 
 func (d nowData) Render(ctx context.Context, w io.Writer) error {
@@ -126,6 +137,14 @@ func (d nowData) Render(ctx context.Context, w io.Writer) error {
 }
 
 func (d nowData) line() string { return lineAt(d.Lines, d.Cursor) }
+
+// searchURL is the next page of the same query. show counts what is on screen.
+func searchURL(query string, show int) string {
+	return "/room/search?" + neturl.Values{
+		"q":    {query},
+		"show": {strconv.Itoa(show)},
+	}.Encode()
+}
 
 func msToClock(ms int64) string {
 	if ms <= 0 {
@@ -154,6 +173,18 @@ func lineAt(lines []string, i int) string {
 		return ""
 	}
 	return lines[i]
+}
+
+// manualLineClass marks the line the requester is on, so a plain-lyric song is
+// readable without the script having run yet.
+func manualLineClass(i, cursor int) string {
+	if i == cursor {
+		return "lyric-line active"
+	}
+	if i < cursor {
+		return "lyric-line gone"
+	}
+	return "lyric-line"
 }
 
 func entryClass(e *party.Entry) string {

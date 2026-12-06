@@ -2,7 +2,6 @@ package web
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -86,6 +85,7 @@ func (s *sseStream) quiet(t *testing.T) {
 }
 
 func TestEventsRequireAuth(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
 	h.party()
@@ -108,13 +108,14 @@ func TestEventsRequireAuth(t *testing.T) {
 }
 
 func TestEventsDeliverMutation(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
 	if res, _ := h.post(host, "/host/start-party", nil); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("start party: %d", res.StatusCode)
 	}
 	ada := h.guest("Ada")
-	p, _ := h.store.Party(context.Background())
+	p, _ := h.store.Party(t.Context())
 
 	stream := h.sse(host, fmt.Sprintf("/events?kind=host&since=%d", p.Revision))
 	if res, _ := h.post(ada, "/room/requests", url.Values{"track": {"f1"}}); res.StatusCode != http.StatusOK {
@@ -136,10 +137,11 @@ func TestEventsDeliverMutation(t *testing.T) {
 }
 
 func TestEventsDuplicateReplayIsQuiet(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
 	h.post(host, "/host/start-party", nil)
-	p, _ := h.store.Party(context.Background())
+	p, _ := h.store.Party(t.Context())
 
 	// A reconnect with the revision the page already rendered replays nothing.
 	stream := h.sse(host, fmt.Sprintf("/events?kind=host&since=%d", p.Revision))
@@ -162,6 +164,7 @@ func TestEventsDuplicateReplayIsQuiet(t *testing.T) {
 // TestPollingStillResyncs is the fallback path: with no stream open at all the
 // HTMX fragments and /stage/state still move.
 func TestPollingStillResyncs(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
 	h.post(host, "/host/start-party", nil)
@@ -194,6 +197,7 @@ func TestPollingStillResyncs(t *testing.T) {
 // TestEndPartyReachesTheStage guards the reason the revision counter outlives
 // the party row: the stage must leave the last song when the party ends.
 func TestEndPartyReachesTheStage(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
 	h.post(host, "/host/start-party", nil)
@@ -228,13 +232,14 @@ func TestEndPartyReachesTheStage(t *testing.T) {
 // TestEventsSyncOnConnect is the resync path: a page that loaded an older
 // revision (or a client that never had one) is told the current one at once.
 func TestEventsSyncOnConnect(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
 	h.post(host, "/host/start-party", nil)
 	ada := h.guest("Ada")
 	h.post(ada, "/room/requests", url.Values{"track": {"f1"}})
 	h.post(host, "/host/play", nil)
-	p, _ := h.store.Party(context.Background())
+	p, _ := h.store.Party(t.Context())
 
 	stream := h.sse(host, fmt.Sprintf("/events?kind=stage&since=%d", p.Revision-1))
 	if ev := stream.next(t); ev.Revision != p.Revision || ev.PlayID != p.ActivePlay {

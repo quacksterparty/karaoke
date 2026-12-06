@@ -1,9 +1,12 @@
+// Command quackster serves the party room: host console, guest queue and lyric
+// stage, playing through one fixed Music Assistant output.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,15 +22,16 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	listen := env("LISTEN_ADDR", ":8080")
 	dataDir := env("DATA_DIR", "./data")
 
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
-		log.Fatalf("data dir: %v", err)
+		fatal("data dir", err)
 	}
 	store, err := party.Open(filepath.Join(dataDir, "quackster.db"))
 	if err != nil {
-		log.Fatalf("store: %v", err)
+		fatal("store", err)
 	}
 	defer store.Close()
 
@@ -40,7 +44,7 @@ func main() {
 	}
 	b, err := selectBackend(ctx, store)
 	if err != nil {
-		log.Fatalf("playback backend: %v", err)
+		fatal("playback backend", err)
 	}
 	engine := party.NewEngine(store, b.target)
 
@@ -48,12 +52,12 @@ func main() {
 		if b.switcher == nil {
 			return "fake player (development)"
 		}
-		return b.switcher.Name()
+		return cmp.Or(b.switcher.Name(), "no room output selected")
 	}
 
 	srv, err := web.New(cfg, store, engine, b.cat, web.StaticFS())
 	if err != nil {
-		log.Fatalf("config: %v", err)
+		fatal("config", err)
 	}
 	if sw := b.switcher; sw != nil {
 		srv.SetOutputPicker(web.OutputPicker{
@@ -84,7 +88,7 @@ func main() {
 		if p, err := store.Party(ctx); err == nil {
 			if cur, err := store.CurrentEntry(ctx, p.ID); err == nil && cur != nil {
 				if err := sw.Reconcile(ctx, cur.TrackID); err != nil {
-					log.Printf("reconcile: %v", err)
+					slog.Warn("reconcile could not pause the leftover track", "err", err)
 				}
 			}
 		}
@@ -102,9 +106,9 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
-		log.Printf("quackster listening on %s for %s, output: %s", listen, cfg.PublicURL, outputName())
+		slog.Info("quackster listening", "listen", listen, "public_url", cfg.PublicURL, "output", outputName())
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("listen: %v", err)
+			fatal("listen", err)
 		}
 	}()
 
@@ -121,17 +125,19 @@ type backend struct {
 	switcher *music.Switcher
 }
 
-// selectBackend picks exactly one playback target at startup: Music Assistant
-// when its settings are present, otherwise the deterministic fake. The stored
-// host choice of player wins over MA_PLAYER_ID, which stays the default.
+// selectBackend picks exactly one playback backend at startup: Music Assistant
+// when its URL and token are present, otherwise the deterministic fake. The
+// stored host choice wins over MA_PLAYER_ID, and with neither the host picks a
+// player on the host page before starting a party.
 func selectBackend(ctx context.Context, store *party.Store) (backend, error) {
-	url, token, player := os.Getenv("MA_URL"), os.Getenv("MA_TOKEN"), os.Getenv("MA_PLAYER_ID")
-	if url == "" && token == "" && player == "" {
+	url, token := os.Getenv("MA_URL"), os.Getenv("MA_TOKEN")
+	if url == "" || token == "" {
 		return backend{cat: catalog.NewFake(), target: party.NewFakeTarget()}, nil
 	}
+	player := os.Getenv("MA_PLAYER_ID")
 	if stored, name, ok := store.Output(ctx); ok {
 		if stored != player {
-			log.Printf("using stored output %q (%s) instead of MA_PLAYER_ID", name, stored)
+			slog.Info("using the stored output instead of MA_PLAYER_ID", "output", name, "player_id", stored)
 		}
 		player = stored
 	}
@@ -139,12 +145,17 @@ func selectBackend(ctx context.Context, store *party.Store) (backend, error) {
 		URL:      url,
 		Token:    token,
 		PlayerID: player,
-		QueueID:  os.Getenv("MA_QUEUE_ID"),
 	})
 	if err != nil {
 		return backend{}, err
 	}
-	return backend{cat: switcher.Catalog(), target: switcher.Target(), switcher: switcher}, nil
+	target := party.Target(party.NoTarget{})
+	if t := switcher.Target(); t != nil {
+		target = t
+	} else {
+		slog.Warn("no room output selected: pick one on the host page before starting a party")
+	}
+	return backend{cat: switcher.Catalog(), target: target, switcher: switcher}, nil
 }
 
 // requeueCurrentLyrics retries a lookup that a restart interrupted.
@@ -161,6 +172,13 @@ func requeueCurrentLyrics(ctx context.Context, store *party.Store, worker *lyric
 		Provider: cur.Provider, ID: cur.TrackID, Title: cur.Title, Artist: cur.Artist,
 		Album: cur.Album, DurationMs: cur.DurationMs,
 	}})
+}
+
+// fatal logs the reason and exits: a process that cannot do its job must not
+// pretend to run.
+func fatal(msg string, err error) {
+	slog.Error(msg, "err", err)
+	os.Exit(1)
 }
 
 func env(key, fallback string) string {

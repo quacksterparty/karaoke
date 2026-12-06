@@ -1,0 +1,13 @@
+version: "2"
+
+# errcheck's default set is right; these are the cleanup calls where a returned
+# error cannot be acted on: Close and Rollback on a deferred path.
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Tx).Rollback
+        - (*quackster/internal/party.Store).Close

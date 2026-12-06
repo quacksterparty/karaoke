@@ -250,6 +250,15 @@ button.small {
 	white-space: nowrap;
 }
 
+.more {
+	align-self: flex-start;
+}
+
+.entry .thumb {
+	width: 40px;
+	height: 40px;
+}
+
 .entry .who {
 	font-size: 0.8rem;
 	color: var(--muted);
@@ -269,8 +278,52 @@ button.small {
 	margin: 0;
 }
 
-.flash:empty {
-	display: none;
+.toasts {
+	position: fixed;
+	right: 1rem;
+	bottom: 1rem;
+	z-index: 50;
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	align-items: flex-end;
+	pointer-events: none;
+}
+
+.toast {
+	margin: 0;
+	max-width: min(22rem, calc(100vw - 2rem));
+	padding: 0.6rem 0.85rem;
+	border-radius: 12px;
+	border-left: 3px solid var(--accent);
+	background: var(--surface-2);
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+	pointer-events: auto;
+	animation: toast-in 150ms ease-out;
+	transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.toast-err {
+	border-left-color: var(--danger);
+}
+
+.toast.out {
+	opacity: 0;
+	transform: translateY(6px);
+}
+
+@keyframes toast-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.toast {
+		animation: none;
+		transition: none;
+	}
 }
 
 .output-row {
@@ -398,8 +451,11 @@ button.small {
 	opacity: 0.35;
 }
 
+/* A "no lyrics"/"instrumental" message is the only thing on the stage, so it
+   carries the accent and full contrast instead of the dim inactive lyric look. */
 .lyric-block.placeholder {
-	color: var(--muted);
+	color: var(--accent);
+	opacity: 1;
 }
 
 .lyric-line {
@@ -658,9 +714,63 @@ button.small {
 	color: var(--accent);
 }
 
+/* Room lyric panel: the whole text scrolls in place, so a long song never
+   pushes the queue off a phone screen. Positioning makes a line's offsetTop
+   its scroll offset for room.js. */
+.room-lyrics {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 0.3rem;
+	max-height: 40vh;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+/* The panel's own display rule would otherwise beat the hidden attribute. */
+.room-lyrics[hidden] {
+	display: none;
+}
+
+.now-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+.room-lyrics p {
+	margin: 0;
+	font-weight: 650;
+	line-height: 1.3;
+	color: var(--muted);
+	transition: color 200ms ease, opacity 200ms ease;
+}
+
+.room-lyrics p.active {
+	color: var(--accent);
+	font-weight: 800;
+	font-size: 1.15rem;
+}
+
+.room-lyrics p.gone {
+	opacity: 0.45;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	* {
 		transition: none !important;
 		animation: none !important;
 	}
+}
+
+/* The host dashboard swaps one wrapper, so its cards need the sheet gap here. */
+#host-live {
+	display: flex;
+	flex-direction: column;
+	gap: 0.9rem;
+}
+
+#host-live > .pill {
+	align-self: flex-start;
 }

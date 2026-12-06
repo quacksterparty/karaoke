@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	dux "github.com/duxlabs-dev/dux-go/lyrics"
 )
 
 func TestNormaliseTimedLinesAndWords(t *testing.T) {
+	t.Parallel()
 	res := &dux.Result{
 		Found:       true,
 		Source:      dux.LRCLIB,
@@ -39,6 +42,7 @@ func TestNormaliseTimedLinesAndWords(t *testing.T) {
 }
 
 func TestNormalisePlainInstrumentalAndMissing(t *testing.T) {
+	t.Parallel()
 	plain := Normalise(&dux.Result{Found: true, Lyrics: dux.Lyrics{Plain: "  line one\nline two  "}})
 	if plain.Status != PlainOnly || plain.Plain != "line one\nline two" {
 		t.Fatalf("plain = %+v", plain)
@@ -62,6 +66,7 @@ func TestNormalisePlainInstrumentalAndMissing(t *testing.T) {
 }
 
 func TestSplitPasteNormalisesAndCaps(t *testing.T) {
+	t.Parallel()
 	lines, ok := SplitPaste("a\r\n\r\n  b  \r\nc\n")
 	if !ok || len(lines) != 3 || lines[1] != "  b" || lines[2] != "c" {
 		t.Fatalf("lines = %q ok=%v", lines, ok)
@@ -98,6 +103,7 @@ func (s *sink) count() int {
 }
 
 func TestWorkerCoalescesAndAttaches(t *testing.T) {
+	t.Parallel()
 	s := &sink{accept: true}
 	w := NewWorker(New(t.TempDir()), s, 2)
 	defer w.Close()
@@ -117,6 +123,7 @@ func TestWorkerCoalescesAndAttaches(t *testing.T) {
 }
 
 func TestWorkerDropsRejectedResults(t *testing.T) {
+	t.Parallel()
 	s := &sink{accept: false}
 	w := NewWorker(New(t.TempDir()), s, 1)
 	defer w.Close()
@@ -128,6 +135,7 @@ func TestWorkerDropsRejectedResults(t *testing.T) {
 }
 
 func TestFixtureCoversTheStageCases(t *testing.T) {
+	t.Parallel()
 	p := fixture(Track{Title: "Dancing Queen"})
 	if p.Status != Timed || !p.Words || len(p.Lines) < 5 {
 		t.Fatalf("fixture = %+v", p)
@@ -175,6 +183,7 @@ func (f *flakyLooker) Lookup(context.Context, Track) Payload {
 }
 
 func TestWorkerRetriesAFailedLookup(t *testing.T) {
+	t.Parallel()
 	s := &sink{accept: true}
 	looker := &flakyLooker{}
 	w := NewWorker(looker, s, 1)
@@ -202,4 +211,10 @@ func waitForAttaches(t *testing.T, s *sink, want int) {
 	if got := s.count(); got < want {
 		t.Fatalf("attached %d payloads, want %d", got, want)
 	}
+}
+
+// TestMain fails the package when a test leaves a goroutine behind: targets,
+// workers and their provider clients all own one.
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }

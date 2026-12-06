@@ -46,7 +46,8 @@ func (s *Store) Request(ctx context.Context, partyID, guestID int64, t catalog.T
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'looking_up')`,
 		partyID, guestID, t.Provider, t.ID, t.Title, t.Artist, t.Album, t.DurationMs, t.CoverURL)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		// Name the columns so only the active-track index maps to ErrDuplicateSong.
+		if strings.Contains(err.Error(), "entry.track_id") {
 			return nil, ErrDuplicateSong
 		}
 		return nil, err
@@ -253,8 +254,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		return nil, nil, err
 	}
 	next.State = EntryCurrent
-	p, err = scanParty(tx.QueryRowContext(ctx,
-		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
+	p, err = partyByID(ctx, tx, partyID)
 	if err != nil {
 		return nil, nil, err
 	}
