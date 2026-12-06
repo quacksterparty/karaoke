@@ -26,17 +26,34 @@ import (
 type Config struct {
 	PublicURL  string
 	HostSecret string
-
-	// OutputName and the two hooks are nil in fake mode, which hides the picker.
-	OutputName   func() string
-	Outputs      func(ctx context.Context) ([]OutputOption, error)
-	SelectOutput func(ctx context.Context, playerID string) (string, error)
 }
 
 // OutputOption is one selectable playback target.
 type OutputOption struct {
 	ID   string
 	Name string
+}
+
+// OutputPicker is the host-side choice of playback target: the current name,
+// the usable players, and the switch. Zero means the fake player is in use,
+// which hides the picker.
+type OutputPicker struct {
+	Name   func() string
+	List   func(ctx context.Context) ([]OutputOption, error)
+	Select func(ctx context.Context, playerID string) (string, error)
+}
+
+// SetOutputPicker wires the player list and the switch between party outputs.
+func (s *Server) SetOutputPicker(p OutputPicker) {
+	s.mu.Lock()
+	s.out = p
+	s.mu.Unlock()
+}
+
+func (s *Server) picker() OutputPicker {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.out
 }
 
 type Server struct {
@@ -49,6 +66,7 @@ type Server struct {
 
 	mu  sync.RWMutex
 	cat catalog.Catalog
+	out OutputPicker
 
 	lyrics LyricsWorker
 }
@@ -153,21 +171,9 @@ func (s *Server) secure(next http.Handler) http.Handler {
 // the entry script does not reach nested imports.
 func cacheStatic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(&statusWriter{ResponseWriter: w}, r)
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
 	})
-}
-
-type statusWriter struct {
-	http.ResponseWriter
-	wrote bool
-}
-
-func (s *statusWriter) WriteHeader(code int) {
-	if !s.wrote && code == http.StatusOK {
-		s.Header().Set("Cache-Control", "no-cache")
-	}
-	s.wrote = true
-	s.ResponseWriter.WriteHeader(code)
 }
 
 const guestCookie = "qk_guest"
@@ -211,10 +217,6 @@ func (s *Server) guestSession(r *http.Request) (*party.Session, *party.Party, bo
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	if s.hostSession(r) {
-		http.Redirect(w, r, "/host", http.StatusSeeOther)
-		return
-	}
 	if _, _, ok := s.guestSession(r); ok {
 		http.Redirect(w, r, "/room", http.StatusSeeOther)
 		return
@@ -317,18 +319,13 @@ func (s *Server) roomPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	line, _, _ := s.store.PartyLyricState(r.Context(), p.ID)
 	s.render(w, r, http.StatusOK, roomData{
-		Player:  sess.GuestName,
-		Party:   p,
-		Queue:   queue,
-		Current: cur,
-		Me:      sess.GuestID,
-		Spent:   sess.BoostSpent,
-		PlayID:  p.ActivePlay,
-		Cursor:  line,
-		Lines:   linesOf(cur),
-		Status:  statusOf(cur),
+		Player: sess.GuestName,
+		Party:  p,
+		Queue:  queue,
+		Now:    s.now(r.Context(), cur, p, sess),
+		Me:     sess.GuestID,
+		Spent:  sess.BoostSpent,
 	})
 }
 
@@ -464,8 +461,8 @@ func (s *Server) hostPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) hostHome(r *http.Request, msg string) hostHomeData {
 	d := hostHomeData{Output: s.outputName(), Err: msg}
-	if s.cfg.Outputs != nil {
-		opts, err := s.cfg.Outputs(r.Context())
+	if picker := s.picker(); picker.List != nil {
+		opts, err := picker.List(r.Context())
 		if err != nil {
 			d.Err = "Could not list players: " + err.Error()
 		}
@@ -475,9 +472,15 @@ func (s *Server) hostHome(r *http.Request, msg string) hostHomeData {
 }
 
 func (s *Server) hostDashboard(w http.ResponseWriter, r *http.Request) {
+	s.renderHostDash(w, r, http.StatusOK, "")
+}
+
+// renderHostDash is the one host dashboard renderer: a failed action answers
+// 409 with the message in the same page the host was looking at.
+func (s *Server) renderHostDash(w http.ResponseWriter, r *http.Request, status int, errMsg string) {
 	p := s.partyOrNil(r.Context())
 	if p == nil {
-		s.render(w, r, http.StatusOK, s.hostHome(r, ""))
+		s.render(w, r, http.StatusOK, s.hostHome(r, errMsg))
 		return
 	}
 	queue, err := s.store.Queue(r.Context(), p.ID)
@@ -490,18 +493,14 @@ func (s *Server) hostDashboard(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	line, _, _ := s.store.PartyLyricState(r.Context(), p.ID)
-	s.render(w, r, http.StatusOK, hostDashData{
+	s.render(w, r, status, hostDashData{
 		Party:   p,
 		JoinURL: s.joinURL(p),
 		Queue:   queue,
-		Current: cur,
+		Now:     s.now(r.Context(), cur, p, nil),
 		QR:      s.qr(s.joinURL(p)),
 		Output:  s.outputName(),
-		PlayID:  p.ActivePlay,
-		Cursor:  line,
-		Lines:   linesOf(cur),
-		Status:  statusOf(cur),
+		Err:     errMsg,
 	})
 }
 
@@ -520,16 +519,13 @@ func (s *Server) hostLiveData(r *http.Request) hostLiveData {
 	if p == nil {
 		return hostLiveData{}
 	}
-	d := hostLiveData{Party: p, PlayID: p.ActivePlay}
+	d := hostLiveData{Party: p}
 	if queue, err := s.store.Queue(r.Context(), p.ID); err == nil {
 		d.Queue = queue
 	}
 	if cur, err := s.store.CurrentEntry(r.Context(), p.ID); err == nil {
-		d.Current = cur
-		d.Lines = linesOf(cur)
-		d.Status = statusOf(cur)
+		d.Now = s.now(r.Context(), cur, p, nil)
 	}
-	d.Cursor, _, _ = s.store.PartyLyricState(r.Context(), p.ID)
 	return d
 }
 
@@ -552,7 +548,7 @@ func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // hostAction wraps host-only mutations: auth, party lookup, then the action.
-func (s *Server) hostAction(fn func(context.Context, *party.Party, http.ResponseWriter, *http.Request) error) http.HandlerFunc {
+func (s *Server) hostAction(fn func(*http.Request, *party.Party) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.hostSession(r) {
 			http.Error(w, "host only", http.StatusForbidden)
@@ -563,28 +559,13 @@ func (s *Server) hostAction(fn func(context.Context, *party.Party, http.Response
 			http.Redirect(w, r, "/host", http.StatusSeeOther)
 			return
 		}
-		if err := fn(r.Context(), p, w, r); err != nil {
+		if err := fn(r, p); err != nil {
 			log.Printf("host action: %v", err)
-			s.hostDashboardWithError(w, r, actionError(err))
+			s.renderHostDash(w, r, http.StatusConflict, actionError(err))
 			return
 		}
 		http.Redirect(w, r, "/host", http.StatusSeeOther)
 	}
-}
-
-func (s *Server) hostDashboardWithError(w http.ResponseWriter, r *http.Request, msg string) {
-	p := s.partyOrNil(r.Context())
-	if p == nil {
-		s.render(w, r, http.StatusOK, hostHomeData{})
-		return
-	}
-	queue, _ := s.store.Queue(r.Context(), p.ID)
-	cur, _ := s.store.CurrentEntry(r.Context(), p.ID)
-	line, _, _ := s.store.PartyLyricState(r.Context(), p.ID)
-	s.render(w, r, http.StatusConflict, hostDashData{
-		Party: p, JoinURL: s.joinURL(p), Queue: queue, Current: cur, QR: s.qr(s.joinURL(p)), Err: msg,
-		Output: s.outputName(), PlayID: p.ActivePlay, Cursor: line, Lines: linesOf(cur), Status: statusOf(cur),
-	})
 }
 
 // stageQR saves where the host dragged and how they sized the invite QR.
@@ -618,11 +599,12 @@ func (s *Server) hostSelectOutput(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusConflict, s.hostHome(r, "End the party before changing the output."))
 		return
 	}
-	if s.cfg.SelectOutput == nil {
+	picker := s.picker()
+	if picker.Select == nil {
 		http.Error(w, "output cannot be changed here", http.StatusBadRequest)
 		return
 	}
-	name, err := s.cfg.SelectOutput(r.Context(), r.FormValue("player"))
+	name, err := picker.Select(r.Context(), r.FormValue("player"))
 	if err != nil {
 		log.Printf("select output: %v", err)
 		s.render(w, r, http.StatusConflict, s.hostHome(r, "Could not use that output. Pick another."))
@@ -659,31 +641,31 @@ func (s *Server) hostStartParty(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/host", http.StatusSeeOther)
 }
 
-func (s *Server) hostPlay(ctx context.Context, p *party.Party, _ http.ResponseWriter, _ *http.Request) error {
-	return s.engine.Resume(ctx, p.ID)
+func (s *Server) hostPlay(r *http.Request, p *party.Party) error {
+	return s.engine.Resume(r.Context(), p.ID)
 }
 
-func (s *Server) hostPause(ctx context.Context, p *party.Party, _ http.ResponseWriter, _ *http.Request) error {
-	return s.engine.Pause(ctx, p.ID)
+func (s *Server) hostPause(r *http.Request, p *party.Party) error {
+	return s.engine.Pause(r.Context(), p.ID)
 }
 
-func (s *Server) hostSkip(ctx context.Context, p *party.Party, _ http.ResponseWriter, r *http.Request) error {
+func (s *Server) hostSkip(r *http.Request, p *party.Party) error {
 	// The host page sends the attempt it was showing; a missing one means "skip
 	// whatever is current" (an old page or a plain form).
 	play, _ := strconv.ParseInt(r.FormValue("play"), 10, 64)
-	return s.engine.Skip(ctx, p.ID, play)
+	return s.engine.Skip(r.Context(), p.ID, play)
 }
 
-func (s *Server) hostEndParty(ctx context.Context, p *party.Party, _ http.ResponseWriter, _ *http.Request) error {
-	return s.engine.End(ctx, p.ID)
+func (s *Server) hostEndParty(r *http.Request, p *party.Party) error {
+	return s.engine.End(r.Context(), p.ID)
 }
 
-func (s *Server) hostRemove(ctx context.Context, p *party.Party, _ http.ResponseWriter, r *http.Request) error {
+func (s *Server) hostRemove(r *http.Request, p *party.Party) error {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		return err
 	}
-	return s.store.Remove(ctx, p.ID, id, 0, true)
+	return s.store.Remove(r.Context(), p.ID, id, 0, true)
 }
 
 // --- stage ---
@@ -720,9 +702,9 @@ func (s *Server) catalog() catalog.Catalog {
 }
 
 func (s *Server) outputName() string {
-	if s.cfg.OutputName != nil {
-		if name := s.cfg.OutputName(); name != "" {
-			return name
+	if name := s.picker().Name; name != nil {
+		if n := name(); n != "" {
+			return n
 		}
 	}
 	return "fake player (development)"
@@ -738,6 +720,9 @@ type limiter struct {
 	hits map[string][]time.Time
 }
 
+// limiterKeys bounds the limiter's map; past it, expired keys are pruned.
+const limiterKeys = 1024
+
 func newLimiter() *limiter { return &limiter{hits: map[string][]time.Time{}} }
 
 // allow keeps a sliding window of at most n events per key per window.
@@ -746,6 +731,15 @@ func (l *limiter) allow(key string, n int, window time.Duration) bool {
 	defer l.mu.Unlock()
 	now := time.Now()
 	cut := now.Add(-window)
+	// One room, but every client IP seen would otherwise keep an entry for the
+	// life of the process. Prune the keys whose window has emptied.
+	if len(l.hits) > limiterKeys {
+		for k, hits := range l.hits {
+			if k != key && (len(hits) == 0 || !hits[len(hits)-1].After(cut)) {
+				delete(l.hits, k)
+			}
+		}
+	}
 	kept := l.hits[key][:0]
 	for _, t := range l.hits[key] {
 		if t.After(cut) {

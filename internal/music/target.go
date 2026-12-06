@@ -2,7 +2,7 @@ package music
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -73,11 +73,20 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 	if err := t.c.playOne(ctx, a.TrackID); err != nil {
 		return err
 	}
-	itemID, err := t.waitNewItem(ctx, previous)
+	// The queue item our play_media created is the only proof MA took the
+	// track: the previous item must not be mistaken for it.
+	itemID, err := t.waitFor(ctx, "take the track", func(q *playerQueue) (string, bool) {
+		if cur := q.CurrentItem; cur != nil && cur.QueueItemID != "" && cur.QueueItemID != previous {
+			return cur.QueueItemID, true
+		}
+		return "", false
+	})
 	if err != nil {
 		return err
 	}
-	if err := t.waitPlaying(ctx, itemID); err != nil {
+	if _, err := t.waitFor(ctx, "start playback", func(q *playerQueue) (string, bool) {
+		return itemID, q.onItem(itemID) && (q.State == "playing" || q.Ended)
+	}); err != nil {
 		return err
 	}
 	t.mu.Lock()
@@ -87,44 +96,25 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 	return nil
 }
 
-// waitNewItem waits for the queue item created by our play_media command.
-func (t *Target) waitNewItem(ctx context.Context, previous string) (string, error) {
+// waitFor polls the queue until cond accepts it, or the start gate expires.
+// The gate is generous because the sendspin web player needs ~8 s to reach
+// state=playing.
+func (t *Target) waitFor(ctx context.Context, what string, cond func(*playerQueue) (string, bool)) (string, error) {
 	deadline := time.Now().Add(startWait)
 	for {
 		q, err := t.c.queue(ctx)
 		if err != nil {
 			return "", err
 		}
-		if q.CurrentItem != nil && q.CurrentItem.QueueItemID != "" && q.CurrentItem.QueueItemID != previous {
-			return q.CurrentItem.QueueItemID, nil
+		if v, ok := cond(q); ok {
+			return v, nil
 		}
 		if time.Now().After(deadline) {
-			return "", errors.New("Music Assistant did not take the track")
+			return "", fmt.Errorf("Music Assistant did not %s", what)
 		}
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-}
-
-func (t *Target) waitPlaying(ctx context.Context, itemID string) error {
-	deadline := time.Now().Add(startWait)
-	for {
-		q, err := t.c.queue(ctx)
-		if err != nil {
-			return err
-		}
-		if q.onItem(itemID) && (q.State == "playing" || q.Ended) {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errors.New("Music Assistant did not start playback")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -153,7 +143,7 @@ func (t *Target) Resume(ctx context.Context, a party.Attempt) error {
 	if err != nil {
 		return err
 	}
-	if itemID == "" || !q.onItem(itemID) || q.Ended || q.ElapsedTime >= a.Duration.Seconds()-endLead.Seconds() {
+	if itemID == "" || !q.onItem(itemID) || q.Ended || q.nearEnd(a.Duration) {
 		return t.Play(ctx, a)
 	}
 	return t.c.call(ctx, "player_queues/resume", map[string]any{"queue_id": t.c.queueID}, nil)
@@ -224,8 +214,7 @@ func (t *Target) poll() {
 		if !q.onItem(cur.itemID) {
 			continue
 		}
-		predicted := q.State == "playing" &&
-			q.ElapsedTime >= cur.attempt.Duration.Seconds()-endLead.Seconds()
+		predicted := q.State == "playing" && q.nearEnd(cur.attempt.Duration)
 		if !q.Ended && !predicted {
 			continue
 		}

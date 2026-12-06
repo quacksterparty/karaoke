@@ -26,6 +26,7 @@ type harness struct {
 	t      *testing.T
 	store  *party.Store
 	engine *party.Engine
+	ws     *Server
 	srv    *httptest.Server
 }
 
@@ -52,7 +53,7 @@ func newHarnessWith(t *testing.T, mutate func(*Config)) *harness {
 	}
 	srv := httptest.NewServer(ws.Handler())
 	t.Cleanup(srv.Close)
-	return &harness{t: t, store: store, engine: engine, srv: srv}
+	return &harness{t: t, store: store, engine: engine, ws: ws, srv: srv}
 }
 
 func (h *harness) client() *http.Client {
@@ -330,22 +331,23 @@ func TestHostControlsAndEndParty(t *testing.T) {
 
 func TestHostOutputPicker(t *testing.T) {
 	picked := ""
-	h := newHarnessWith(t, func(c *Config) {
-		c.OutputName = func() string { return "Web (Firefox on Linux)" }
-		c.Outputs = func(context.Context) ([]OutputOption, error) {
+	h := newHarness(t)
+	h.ws.SetOutputPicker(OutputPicker{
+		Name: func() string { return "Web (Firefox on Linux)" },
+		List: func(context.Context) ([]OutputOption, error) {
 			return []OutputOption{
 				{ID: "p1", Name: "Web (Firefox on Linux)"},
 				{ID: "p2", Name: "Kitchen"},
 				{ID: "p3", Name: "Broken"},
 			}, nil
-		}
-		c.SelectOutput = func(_ context.Context, id string) (string, error) {
+		},
+		Select: func(_ context.Context, id string) (string, error) {
 			if id != "p2" {
 				return "", errors.New("unusable output")
 			}
 			picked = id
 			return "Kitchen", nil
-		}
+		},
 	})
 	host := h.host()
 	if res, body := h.get(host, "/host"); res.StatusCode != http.StatusOK || !strings.Contains(body, "Kitchen") {

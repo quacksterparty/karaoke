@@ -27,12 +27,17 @@ func (j Job) key() string {
 	return j.Track.Provider + "\x00" + j.Track.Title + "\x00" + j.Track.Artist
 }
 
+// Looker is what the worker needs from the provider client; tests supply a fake.
+type Looker interface {
+	Lookup(ctx context.Context, t Track) Payload
+}
+
 // Worker runs lookups off the request path. Lookups are coalesced per provider
 // track, so two guests requesting the same song cost one provider call and both
 // entries still get the result. Sink rejections (removed entry, pasted lyrics,
 // ended party) are dropped.
 type Worker struct {
-	client *Client
+	client Looker
 	sink   Sink
 	jobs   chan Job
 	ctx    context.Context
@@ -44,7 +49,10 @@ type Worker struct {
 	waits map[string][]Job  // key -> jobs waiting on the in-flight lookup
 }
 
-func NewWorker(client *Client, sink Sink, size int) *Worker {
+// doneLimit bounds the coalescing cache. Beyond it a lookup simply runs again.
+const doneLimit = 200
+
+func NewWorker(client Looker, sink Sink, size int) *Worker {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &Worker{
 		client: client,
@@ -85,16 +93,21 @@ func (w *Worker) Enqueue(job Job) {
 	case <-w.ctx.Done():
 	default:
 		log.Printf("lyrics: pool full, giving up on %s", job.Track.Title)
-		w.finish(key, mustJSON(Payload{Status: LookupFailed}))
+		w.finish(key, Payload{Status: LookupFailed})
 	}
 }
 
 // finish records a result and attaches it to every job waiting on that key.
-func (w *Worker) finish(key, payload string) {
+// Only definitive answers are kept: a timeout or a full pool must not pin
+// "lookup failed" on that song for the rest of the process.
+func (w *Worker) finish(key string, p Payload) {
+	payload := mustJSON(p)
 	w.mu.Lock()
 	jobs := w.waits[key]
 	delete(w.waits, key)
-	w.done[key] = payload
+	if p.Status != LookupFailed && len(w.done) < doneLimit {
+		w.done[key] = payload
+	}
 	w.mu.Unlock()
 	for _, job := range jobs {
 		w.attach(job, payload)
@@ -111,7 +124,7 @@ func (w *Worker) run() {
 			lookupCtx, cancel := context.WithTimeout(w.ctx, 25*time.Second)
 			payload := w.client.Lookup(lookupCtx, job.Track)
 			cancel()
-			w.finish(job.key(), mustJSON(payload))
+			w.finish(job.key(), payload)
 		}
 	}
 }

@@ -20,8 +20,7 @@ func (s *Store) Request(ctx context.Context, partyID, guestID int64, t catalog.T
 	}
 	defer tx.Rollback()
 
-	if _, err := scanParty(tx.QueryRowContext(ctx,
-		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID)); err != nil {
+	if _, err := partyByID(ctx, tx, partyID); err != nil {
 		return nil, err
 	}
 	var dup int
@@ -97,7 +96,7 @@ func (s *Store) Boost(ctx context.Context, partyID, guestID, entryID int64) erro
 	if owner != guestID {
 		return ErrNotYourEntry
 	}
-	if state != entryWaiting {
+	if state != EntryWaiting {
 		return ErrNotWaiting
 	}
 	var spent bool
@@ -195,8 +194,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 	}
 	defer tx.Rollback()
 
-	p, err := scanParty(tx.QueryRowContext(ctx,
-		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
+	p, err := partyByID(ctx, tx, partyID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -224,8 +222,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 			partyID); err != nil {
 			return nil, nil, err
 		}
-		p, err := scanParty(tx.QueryRowContext(ctx,
-			`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
+		p, err := partyByID(ctx, tx, partyID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -255,7 +252,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		state, next.ID, partyID); err != nil {
 		return nil, nil, err
 	}
-	next.State = entryCurrent
+	next.State = EntryCurrent
 	p, err = scanParty(tx.QueryRowContext(ctx,
 		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
 	if err != nil {
@@ -282,8 +279,7 @@ func (s *Store) SetState(ctx context.Context, partyID int64, state string) (*Par
 		`UPDATE party SET state = ? WHERE id = ?`, state, partyID); err != nil {
 		return nil, err
 	}
-	p, err := scanParty(tx.QueryRowContext(ctx,
-		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
+	p, err := partyByID(ctx, tx, partyID)
 	if err != nil {
 		return nil, err
 	}
@@ -310,8 +306,7 @@ func (s *Store) NewAttempt(ctx context.Context, partyID int64) (*Party, error) {
 		 WHERE id = ?`, partyID); err != nil {
 		return nil, err
 	}
-	p, err := scanParty(tx.QueryRowContext(ctx,
-		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
+	p, err := partyByID(ctx, tx, partyID)
 	if err != nil {
 		return nil, err
 	}

@@ -333,6 +333,13 @@ func (q *playerQueue) onItem(itemID string) bool {
 	return itemID != "" && q.CurrentItem != nil && q.CurrentItem.QueueItemID == itemID
 }
 
+// nearEnd reports whether this queue's own position is within the end lead of
+// d, so the room does not sit silent while MA catches up. The sender is asked
+// for its duration because MA's own duration can differ from the catalogue's.
+func (q *playerQueue) nearEnd(d time.Duration) bool {
+	return d > 0 && q.ElapsedTime >= d.Seconds()-endLead.Seconds()
+}
+
 func artistNames(as []artist) string {
 	names := make([]string, 0, len(as))
 	for _, a := range as {

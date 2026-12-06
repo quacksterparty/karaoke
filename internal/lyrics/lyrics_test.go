@@ -156,3 +156,50 @@ func TestFixtureCoversTheStageCases(t *testing.T) {
 		t.Fatal("fixture needs an instrumental track")
 	}
 }
+
+// flakyLooker fails the first lookup, then answers: a transient failure must
+// not be cached as the permanent answer for that track.
+type flakyLooker struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *flakyLooker) Lookup(context.Context, Track) Payload {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls == 1 {
+		return Payload{Status: LookupFailed}
+	}
+	return Payload{Status: Timed, Lines: []Line{{Start: 1, Text: "line"}}}
+}
+
+func TestWorkerRetriesAFailedLookup(t *testing.T) {
+	s := &sink{accept: true}
+	looker := &flakyLooker{}
+	w := NewWorker(looker, s, 1)
+	defer w.Close()
+
+	job := Job{PartyID: 1, EntryID: 3, Track: Track{Provider: "fake", ID: "retry", Title: "Song"}}
+	w.Enqueue(job)
+	waitForAttaches(t, s, 1)
+	w.Enqueue(job)
+	waitForAttaches(t, s, 2)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.attached[1]; got != Timed {
+		t.Fatalf("second attempt attached %q, want %q", got, Timed)
+	}
+}
+
+func waitForAttaches(t *testing.T, s *sink, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && s.count() < want {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := s.count(); got < want {
+		t.Fatalf("attached %d payloads, want %d", got, want)
+	}
+}

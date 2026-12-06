@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activeIndex, blocks, followPosition, gapRing, manualSlice, windowSlice, wordStates, wordUnits } from "./lyrics.js";
+import { activeIndex, blocks, followPosition, gapRing, manualSlice, wordStates, wordUnits } from "./lyrics.js";
 
 const line = (start, end, text, extra = {}) => ({ start, end, text, ...extra });
 
@@ -87,13 +87,6 @@ test("the stage clock never runs backwards on poll jitter", () => {
   assert.equal(followPosition(10, 10.4), 10.4);
   assert.equal(followPosition(10, 7), 7); // a real seek is followed
   assert.equal(followPosition(10, Number.NaN), 10);
-});
-
-test("windows keep the active block centered and stop at the edges", () => {
-  const b = blocks([line(1, 2, "a"), line(3, 4, "b"), line(5, 6, "c")]);
-  assert.deepEqual(windowSlice(b, 1), { previous: 0, active: 1, next: 2 });
-  assert.deepEqual(windowSlice(b, 0), { previous: -1, active: 0, next: 1 });
-  assert.deepEqual(windowSlice(b, 2), { previous: 1, active: 2, next: -1 });
 });
 
 test("manual lyrics start on line 1 and clamp at both ends", () => {

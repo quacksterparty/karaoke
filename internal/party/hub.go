@@ -20,12 +20,12 @@ func NewHub() *Hub { return &Hub{subs: map[int]chan Change{}} }
 
 // Publish wakes every subscriber. A subscriber that is still writing drops the
 // wake-up; the event it is writing already leads to a fresh read of the store.
-func (h *Hub) Publish(revision, playID int64) {
+func (h *Hub) Publish(c Change) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, ch := range h.subs {
 		select {
-		case ch <- Change{Revision: revision, PlayID: playID}:
+		case ch <- c:
 		default:
 		}
 	}

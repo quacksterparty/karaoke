@@ -1,11 +1,12 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"quackster/internal/lyrics"
@@ -71,6 +72,8 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, stageState{Revision: s.store.Revision(r.Context()), State: party.StateIdle, Output: s.outputName()})
 		return
 	}
+	// Six short reads per 500 ms poll. One room, one SQLite connection: the
+	// queue is the only list, and batching would not pay for the extra code.
 	queue, err := s.store.Queue(r.Context(), p.ID)
 	if err != nil {
 		s.fail(w, err)
@@ -101,8 +104,8 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 			Title:    e.Title,
 			Artist:   e.Artist,
 			CoverURL: e.CoverURL,
-			Boosted:  e.BoostSeq.Valid && e.State == "waiting",
-			Current:  e.State == "current",
+			Boosted:  e.BoostSeq.Valid && e.State == party.EntryWaiting,
+			Current:  e.State == party.EntryCurrent,
 			Position: i,
 		})
 	}
@@ -129,9 +132,9 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 	// The host drags and resizes it on the stage itself; -1 means "not set".
 	join := s.joinURL(p)
 	state.QR = s.qr(join)
-	state.QRX = intSetting(r, s, "qr_x")
-	state.QRY = intSetting(r, s, "qr_y")
-	state.QRSize = intSetting(r, s, "qr_size")
+	state.QRX = s.intSetting(r, "qr_x")
+	state.QRY = s.intSetting(r, "qr_y")
+	state.QRSize = s.intSetting(r, "qr_size")
 
 	state.LyricsRevision = cur.LyricRev
 	state.Cursor, state.CursorRevision, _ = s.store.PartyLyricState(r.Context(), p.ID)
@@ -164,7 +167,7 @@ func entryLyrics(e *party.Entry) lyrics.Payload {
 }
 
 // intSetting reads a numeric stage setting; -1 means the host has not set it.
-func intSetting(r *http.Request, s *Server, key string) int {
+func (s *Server) intSetting(r *http.Request, key string) int {
 	n, err := strconv.Atoi(s.store.Setting(r.Context(), key, "-1"))
 	if err != nil {
 		return -1
@@ -179,39 +182,41 @@ func (s *Server) writeJSON(w http.ResponseWriter, v any) {
 	}
 }
 
-// lyricControl returns the current entry when the caller may edit its lyrics.
-func (s *Server) lyricControl(r *http.Request) (*party.Entry, *party.Session, *party.Party, bool) {
-	cur, host, sess, p, ok := s.currentEntryFor(r)
-	if !ok {
-		return nil, nil, nil, false
-	}
-	if host || (sess != nil && sess.GuestID == cur.GuestID) {
-		return cur, sess, p, true
-	}
-	return nil, nil, nil, false
+// lyricAccess is the current entry plus who is asking, resolved once for the
+// two lyric-mutation handlers.
+type lyricAccess struct {
+	cur  *party.Entry
+	sess *party.Session
+	p    *party.Party
+	host bool
 }
 
-func (s *Server) currentEntryFor(r *http.Request) (*party.Entry, bool, *party.Session, *party.Party, bool) {
+// lyricControl resolves the current entry when the caller may edit its lyrics:
+// the requester or the host.
+func (s *Server) lyricControl(r *http.Request) (lyricAccess, bool) {
 	host := s.hostSession(r)
 	sess, p, guestOK := s.guestSession(r)
 	if !host && !guestOK {
-		return nil, false, nil, nil, false
+		return lyricAccess{}, false
 	}
 	if p == nil {
 		p = s.partyOrNil(r.Context())
 	}
 	if p == nil {
-		return nil, host, sess, nil, false
+		return lyricAccess{}, false
 	}
 	cur, err := s.store.CurrentEntry(r.Context(), p.ID)
 	if err != nil || cur == nil {
-		return nil, host, sess, p, false
+		return lyricAccess{}, false
 	}
-	return cur, host, sess, p, true
+	if !host && sess.GuestID != cur.GuestID {
+		return lyricAccess{}, false
+	}
+	return lyricAccess{cur: cur, sess: sess, p: p, host: host}, true
 }
 
 func (s *Server) lyricsLine(w http.ResponseWriter, r *http.Request) {
-	cur, _, p, ok := s.lyricControl(r)
+	acc, ok := s.lyricControl(r)
 	if !ok {
 		http.Error(w, "only the requester or host can change lines", http.StatusForbidden)
 		return
@@ -227,17 +232,13 @@ func (s *Server) lyricsLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Plain lyrics may come from a provider or a paste; both advance by line.
-	lines := linesOf(cur)
+	lines := linesOf(acc.cur)
 	if len(lines) == 0 {
 		http.Error(w, "this song has no manual lines", http.StatusConflict)
 		return
 	}
-	if _, _, err := s.store.MoveLyricLine(r.Context(), p.ID, play, dir, len(lines)); err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, party.ErrStale) {
-			status = http.StatusConflict
-		}
-		http.Error(w, "the song changed; try again", status)
+	if _, _, err := s.store.MoveLyricLine(r.Context(), acc.p.ID, play, dir, len(lines)); err != nil {
+		http.Error(w, "the song changed; try again", http.StatusConflict)
 		return
 	}
 	w.Header().Set("HX-Trigger", "queue-updated")
@@ -245,7 +246,7 @@ func (s *Server) lyricsLine(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lyricsPaste(w http.ResponseWriter, r *http.Request) {
-	cur, _, p, ok := s.lyricControl(r)
+	acc, ok := s.lyricControl(r)
 	if !ok {
 		http.Error(w, "only the requester or host can add lyrics", http.StatusForbidden)
 		return
@@ -255,14 +256,7 @@ func (s *Server) lyricsPaste(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusBadRequest, noticeData{Message: "Paste lyrics of up to 500 lines and 32 KiB."})
 		return
 	}
-	text := ""
-	for i, l := range lines {
-		if i > 0 {
-			text += "\n"
-		}
-		text += l
-	}
-	if err := s.store.PasteLyrics(r.Context(), p.ID, cur.ID, text, len(lines)); err != nil {
+	if err := s.store.PasteLyrics(r.Context(), acc.p.ID, acc.cur.ID, strings.Join(lines, "\n"), len(lines)); err != nil {
 		s.render(w, r, http.StatusConflict, noticeData{Message: "That song already moved on."})
 		return
 	}
@@ -281,11 +275,12 @@ func (s *Server) roomNow(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	line, _, _ := s.store.PartyLyricState(r.Context(), p.ID)
-	s.render(w, r, http.StatusOK, s.now(cur, p, sess, line))
+	s.render(w, r, http.StatusOK, s.now(r.Context(), cur, p, sess))
 }
 
-func (s *Server) now(cur *party.Entry, p *party.Party, sess *party.Session, line int) nowData {
+// now is the one constructor for the now-playing view, so the room page, its
+// fragment and the host dashboard cannot drift on status or edit rights.
+func (s *Server) now(ctx context.Context, cur *party.Entry, p *party.Party, sess *party.Session) nowData {
 	var payload lyrics.Payload
 	if cur != nil {
 		payload = entryLyrics(cur)
@@ -294,6 +289,7 @@ func (s *Server) now(cur *party.Entry, p *party.Party, sess *party.Session, line
 	if sess != nil {
 		guestID = sess.GuestID
 	}
+	line, _, _ := s.store.PartyLyricState(ctx, p.ID)
 	return nowData{
 		Current: cur,
 		PlayID:  p.ActivePlay,
@@ -305,13 +301,9 @@ func (s *Server) now(cur *party.Entry, p *party.Party, sess *party.Session, line
 	}
 }
 
-func statusOf(e *party.Entry) string {
-	if e == nil {
-		return ""
-	}
-	return entryLyrics(e).Status
-}
-
+// linesOf returns a plain-lyric entry's lines for the manual cursor. Pasted text
+// was validated when it was stored, so reading it back must not re-apply the
+// paste caps: the stage splits the same text, and the line counts must match.
 func linesOf(e *party.Entry) []string {
 	if e == nil {
 		return nil
@@ -320,9 +312,11 @@ func linesOf(e *party.Entry) []string {
 	if payload.Status != lyrics.PlainOnly {
 		return nil
 	}
-	lines, ok := lyrics.SplitPaste(payload.Plain)
-	if !ok {
-		return nil
+	var lines []string
+	for _, line := range strings.Split(payload.Plain, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
 	}
 	return lines
 }

@@ -5,7 +5,6 @@ import (
 	"io"
 	neturl "net/url"
 	"strconv"
-	"time"
 
 	"quackster/internal/catalog"
 	"quackster/internal/party"
@@ -25,16 +24,12 @@ func (d joinData) Render(ctx context.Context, w io.Writer) error {
 }
 
 type roomData struct {
-	Player  string
-	Party   *party.Party
-	Queue   []*party.Entry
-	Current *party.Entry
-	Me      int64
-	Spent   bool
-	PlayID  int64
-	Cursor  int
-	Lines   []string
-	Status  string
+	Player string
+	Party  *party.Party
+	Queue  []*party.Entry
+	Now    nowData
+	Me     int64
+	Spent  bool
 }
 
 func (d roomData) Render(ctx context.Context, w io.Writer) error {
@@ -90,13 +85,9 @@ type hostDashData struct {
 	Party   *party.Party
 	JoinURL string
 	Queue   []*party.Entry
-	Current *party.Entry
+	Now     nowData
 	QR      string
 	Output  string
-	PlayID  int64
-	Cursor  int
-	Lines   []string
-	Status  string
 	Err     string
 }
 
@@ -111,21 +102,13 @@ func (d hostDashData) Render(ctx context.Context, w io.Writer) error {
 }
 
 type hostLiveData struct {
-	Party   *party.Party
-	Queue   []*party.Entry
-	Current *party.Entry
-	PlayID  int64
-	Cursor  int
-	Lines   []string
-	Status  string
+	Party *party.Party
+	Queue []*party.Entry
+	Now   nowData
 }
 
 func (d hostLiveData) Render(ctx context.Context, w io.Writer) error {
 	return hostLive(d).Render(ctx, w)
-}
-
-func (d hostLiveData) line() string {
-	return lineAt(d.Lines, d.Cursor)
 }
 
 type nowData struct {
@@ -136,19 +119,13 @@ type nowData struct {
 	Lines   []string
 	Status  string
 	CanEdit bool
-	Host    bool
 }
 
 func (d nowData) Render(ctx context.Context, w io.Writer) error {
 	return nowPlaying(d).Render(ctx, w)
 }
 
-func (d nowData) line() string {
-	if d.Cursor < 0 || d.Cursor >= len(d.Lines) {
-		return ""
-	}
-	return d.Lines[d.Cursor]
-}
+func (d nowData) line() string { return lineAt(d.Lines, d.Cursor) }
 
 func msToClock(ms int64) string {
 	if ms <= 0 {
@@ -157,8 +134,6 @@ func msToClock(ms int64) string {
 	total := ms / 1000
 	return strconv.FormatInt(total/60, 10) + ":" + pad2(total%60)
 }
-
-func posClock(d time.Duration) string { return msToClock(d.Milliseconds()) }
 
 func pad2(n int64) string {
 	if n < 10 {
@@ -182,7 +157,7 @@ func lineAt(lines []string, i int) string {
 }
 
 func entryClass(e *party.Entry) string {
-	if e.State == "current" {
+	if e.State == party.EntryCurrent {
 		return "entry current"
 	}
 	return "entry"

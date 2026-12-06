@@ -38,55 +38,56 @@ func main() {
 		PublicURL:  env("PUBLIC_URL", "http://localhost:8080"),
 		HostSecret: os.Getenv("HOST_SECRET"),
 	}
-	client, target, switcher, err := selectBackend(ctx, store)
+	b, err := selectBackend(ctx, store)
 	if err != nil {
 		log.Fatalf("playback backend: %v", err)
 	}
-	engine := party.NewEngine(store, target)
+	engine := party.NewEngine(store, b.target)
 
 	outputName := func() string {
-		if switcher == nil {
+		if b.switcher == nil {
 			return "fake player (development)"
 		}
-		return switcher.Name()
+		return b.switcher.Name()
 	}
-	cfg.OutputName = outputName
-	var srv *web.Server
-	if switcher != nil {
-		cfg.Outputs = func(ctx context.Context) ([]web.OutputOption, error) {
-			players, err := switcher.Players(ctx)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]web.OutputOption, len(players))
-			for i, p := range players {
-				out[i] = web.OutputOption{ID: p.ID, Name: p.Name}
-			}
-			return out, nil
-		}
-		cfg.SelectOutput = func(ctx context.Context, playerID string) (string, error) {
-			name, err := switcher.Select(ctx, playerID)
-			if err != nil {
-				return "", err
-			}
-			engine.SetTarget(switcher.Target())
-			srv.SetCatalog(switcher.Catalog())
-			return name, nil
-		}
+
+	srv, err := web.New(cfg, store, engine, b.cat, web.StaticFS())
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	if sw := b.switcher; sw != nil {
+		srv.SetOutputPicker(web.OutputPicker{
+			Name: sw.Name,
+			List: func(ctx context.Context) ([]web.OutputOption, error) {
+				players, err := sw.Players(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]web.OutputOption, len(players))
+				for i, p := range players {
+					out[i] = web.OutputOption{ID: p.ID, Name: p.Name}
+				}
+				return out, nil
+			},
+			Select: func(ctx context.Context, playerID string) (string, error) {
+				name, err := sw.Select(ctx, playerID)
+				if err != nil {
+					return "", err
+				}
+				engine.SetTarget(sw.Target())
+				srv.SetCatalog(sw.Catalog())
+				return name, nil
+			},
+		})
 		// A crash must not leave the room playing on its own: pause our own
 		// leftover track, never an unrelated source on the fixed player.
 		if p, err := store.Party(ctx); err == nil {
 			if cur, err := store.CurrentEntry(ctx, p.ID); err == nil && cur != nil {
-				if err := switcher.Reconcile(ctx, cur.TrackID); err != nil {
+				if err := sw.Reconcile(ctx, cur.TrackID); err != nil {
 					log.Printf("reconcile: %v", err)
 				}
 			}
 		}
-	}
-
-	srv, err = web.New(cfg, store, engine, client, web.StaticFS())
-	if err != nil {
-		log.Fatalf("config: %v", err)
 	}
 	lyricWorker := lyrics.NewWorker(lyrics.New(filepath.Join(dataDir, "lyrics")), store, 2)
 	defer lyricWorker.Close()
@@ -113,13 +114,20 @@ func main() {
 	_ = httpSrv.Shutdown(shutdown)
 }
 
+// backend is the one playback integration this process uses.
+type backend struct {
+	cat      catalog.Catalog
+	target   party.Target
+	switcher *music.Switcher
+}
+
 // selectBackend picks exactly one playback target at startup: Music Assistant
 // when its settings are present, otherwise the deterministic fake. The stored
 // host choice of player wins over MA_PLAYER_ID, which stays the default.
-func selectBackend(ctx context.Context, store *party.Store) (catalog.Catalog, party.Target, *music.Switcher, error) {
+func selectBackend(ctx context.Context, store *party.Store) (backend, error) {
 	url, token, player := os.Getenv("MA_URL"), os.Getenv("MA_TOKEN"), os.Getenv("MA_PLAYER_ID")
 	if url == "" && token == "" && player == "" {
-		return catalog.NewFake(), party.NewFakeTarget(), nil, nil
+		return backend{cat: catalog.NewFake(), target: party.NewFakeTarget()}, nil
 	}
 	if stored, name, ok := store.Output(ctx); ok {
 		if stored != player {
@@ -134,9 +142,9 @@ func selectBackend(ctx context.Context, store *party.Store) (catalog.Catalog, pa
 		QueueID:  os.Getenv("MA_QUEUE_ID"),
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return backend{}, err
 	}
-	return switcher.Catalog(), switcher.Target(), switcher, nil
+	return backend{cat: switcher.Catalog(), target: switcher.Target(), switcher: switcher}, nil
 }
 
 // requeueCurrentLyrics retries a lookup that a restart interrupted.

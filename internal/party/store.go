@@ -161,11 +161,11 @@ const (
 	StateRunning = "running"
 	StatePaused  = "paused"
 
-	entryWaiting  = "waiting"
-	entryCurrent  = "current"
-	entryFinished = "finished"
-	entrySkipped  = "skipped"
-	entryRemoved  = "removed"
+	EntryWaiting  = "waiting"
+	EntryCurrent  = "current"
+	EntryFinished = "finished"
+	EntrySkipped  = "skipped"
+	EntryRemoved  = "removed"
 )
 
 // EnsureParty returns the single active party, creating it when none exists.
@@ -204,13 +204,25 @@ func (s *Store) EnsureParty(ctx context.Context) (*Party, error) {
 	return p, nil
 }
 
+const partyCols = `id, invite, state, current_entry, active_play, revision`
+
+// queryRower is satisfied by both *sql.DB and *sql.Tx, so callers read a party
+// the same way inside and outside a transaction.
+type queryRower interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func partyByID(ctx context.Context, q queryRower, id int64) (*Party, error) {
+	return scanParty(q.QueryRowContext(ctx, `SELECT `+partyCols+` FROM party WHERE id = ?`, id))
+}
+
 func (s *Store) Party(ctx context.Context) (*Party, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, invite, state, current_entry, active_play, revision FROM party ORDER BY id DESC LIMIT 1`)
+	row := s.db.QueryRowContext(ctx, `SELECT `+partyCols+` FROM party ORDER BY id DESC LIMIT 1`)
 	return scanParty(row)
 }
 
 func (s *Store) PartyByInvite(ctx context.Context, invite string) (*Party, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE invite = ?`, invite)
+	row := s.db.QueryRowContext(ctx, `SELECT `+partyCols+` FROM party WHERE invite = ?`, invite)
 	return scanParty(row)
 }
 
@@ -250,15 +262,19 @@ func (s *Store) Revision(ctx context.Context) int64 {
 // Hub is the one fan-out point for open streams.
 func (s *Store) Hub() *Hub { return s.hub }
 
-// publish wakes every open stream after a committed mutation. A missing party
-// publishes the bare counter so clients drop the view they still show.
-func (s *Store) publish(ctx context.Context) {
+// Change is the state an open stream should sync to. A missing party still has
+// a revision, so an ended party drops the view the client was showing.
+func (s *Store) Change(ctx context.Context) Change {
 	p, err := s.Party(ctx)
 	if err != nil {
-		s.hub.Publish(s.Revision(ctx), 0)
-		return
+		return Change{Revision: s.Revision(ctx)}
 	}
-	s.hub.Publish(p.Revision, p.ActivePlay)
+	return Change{Revision: p.Revision, PlayID: p.ActivePlay}
+}
+
+// publish wakes every open stream after a committed mutation.
+func (s *Store) publish(ctx context.Context) {
+	s.hub.Publish(s.Change(ctx))
 }
 
 // EndParty stops playback, drops the invite and all guest data for this party.
@@ -346,7 +362,8 @@ func (s *Store) GuestByID(ctx context.Context, id int64) (*Guest, error) {
 	return &g, err
 }
 
-// Join returns the existing guest for this browser and party, or creates one.
+// Join creates the guest for this party. An existing browser is recognised by
+// its cookie before this is called, and a name already in the party is refused.
 func (s *Store) Join(ctx context.Context, partyID int64, name string) (*Guest, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > 32 {

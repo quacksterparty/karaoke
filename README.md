@@ -62,7 +62,7 @@ node --test internal/web/static/lyrics.test.js internal/web/static/events.test.j
 | `internal/catalog/`    | `Catalog` interface plus the deterministic fake                                                                 |
 | `internal/web/`        | HTTP handlers, templ pages, bundled HTMX/CSS                                                                    |
 | `internal/lyrics/`     | dux-go lookup, normalised payloads, worker pool, fixture                                                        |
-| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage.js`, `events.js` (push, tested), `live.js` |
+| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
 | `cmd/maspike/`         | Milestone 0 spike against one Music Assistant server                                                            |
 
 Generated `*_templ.go` files are committed so a plain `go build` needs no templ.

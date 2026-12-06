@@ -62,7 +62,7 @@ Config: `PUBLIC_URL`, `LISTEN_ADDR`, `DATA_DIR`, `HOST_SECRET`, `MA_URL`, `MA_TO
 | `go test -race ./...`                                                          | Passed (CGO + clang)                                    |
 | `go vet ./...`                                                                 | Passed                                                  |
 | `go build ./cmd/quackster`                                                     | Passed                                                  |
-| `node --test lyrics.test.js events.test.js`                                    | Passed, 12 tests                                        |
+| `node --test lyrics.test.js events.test.js`                                    | Passed, 11 tests                                        |
 | Device rehearsal (lyric size/contrast, QR placement, colour fade, real phones) | Not run — needs the room display                        |
 
 ### Behaviour that was hard-won (do not regress it)
@@ -95,6 +95,10 @@ no-cache`: ES modules import each other by relative path, so a `?v=` query on th
   drop the old view. A revision is never reused: clients only compare numbers.
 - **SSE events must be unnamed** (`data: {...}`, no `event:` line):
   `EventSource.onmessage` never fires for a named event.
+- **htmx 2.0.4 does not swap 4xx responses** (`responseHandling` in the bundle). Every
+  rejection flash answers 409/400, so the page needs the `htmx-config` meta in `page()`
+  that swaps 400/409. Without it the room shows no reason a request was refused.
+  The host page also needs its own `#flash`, since the lyrics forms there target it.
 - **Push is a wake-up, not state**: events carry only kind, revision and play ID, and a
   client re-fetches its fragment. Duplicates and replays are dropped by revision on
   both the stream and the page, so nothing re-renders or restarts an animation.

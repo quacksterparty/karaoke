@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,7 +69,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	// woken again, so a reconnect replays nothing; one that is behind gets the
 	// current revision before any new one.
 	since, sinceErr := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	cur := s.currentChange(r.Context())
+	cur := s.store.Change(r.Context())
 	if sinceErr != nil || since != cur.Revision {
 		if !write(cur) {
 			return
@@ -97,14 +96,4 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
-}
-
-// currentChange is the revision a freshly connected stream should sync to. The
-// counter outlives the party, so an ended party is still a newer revision.
-func (s *Server) currentChange(ctx context.Context) party.Change {
-	p, err := s.store.Party(ctx)
-	if err != nil {
-		return party.Change{Revision: s.store.Revision(ctx)}
-	}
-	return party.Change{Revision: p.Revision, PlayID: p.ActivePlay}
 }

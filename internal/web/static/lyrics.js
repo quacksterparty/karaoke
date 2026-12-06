@@ -107,15 +107,6 @@ export function followPosition(current, sample, tolerance = 1.5) {
   return Math.max(current, sample);
 }
 
-// windowSlice returns the previous, active and next block indexes for display.
-export function windowSlice(blocks, index) {
-  return {
-    previous: index - 1 >= 0 ? index - 1 : -1,
-    active: index,
-    next: index + 1 < blocks.length ? index + 1 : -1,
-  };
-}
-
 // manualSlice is the plain-lyrics window around a cursor, line 1 active first.
 export function manualSlice(lines, cursor) {
   const n = (lines || []).length;

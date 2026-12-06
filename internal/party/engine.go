@@ -63,7 +63,7 @@ func (e *Engine) ended(ctx context.Context, ev Event) {
 		log.Printf("engine: ignoring event %+v (party %v err %v)", ev, p, err)
 		return // stale or duplicate terminal event
 	}
-	if err := e.advance(ctx, p, entryFinished, true); err != nil {
+	if err := e.advance(ctx, p, EntryFinished, true); err != nil {
 		log.Printf("engine: advance after end failed: %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func (e *Engine) Skip(ctx context.Context, partyID, expectPlay int64) error {
 	if err := e.Target().Stop(ctx); err != nil {
 		return err
 	}
-	return e.advance(ctx, p, entrySkipped, p.State == StateRunning)
+	return e.advance(ctx, p, EntrySkipped, p.State == StateRunning)
 }
 
 func (e *Engine) End(ctx context.Context, partyID int64) error {

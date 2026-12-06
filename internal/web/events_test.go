@@ -146,16 +146,16 @@ func TestEventsDuplicateReplayIsQuiet(t *testing.T) {
 	stream.quiet(t)
 
 	// A duplicate publish carries a revision the client already has.
-	h.store.Hub().Publish(p.Revision, p.ActivePlay)
+	h.store.Hub().Publish(party.Change{Revision: p.Revision, PlayID: p.ActivePlay})
 	stream.quiet(t)
 
 	// A newer one does arrive, and an older replayed revision after it is
 	// dropped again: the stage animation can only restart on a real change.
-	h.store.Hub().Publish(p.Revision+1, p.ActivePlay)
+	h.store.Hub().Publish(party.Change{Revision: p.Revision + 1, PlayID: p.ActivePlay})
 	if ev := stream.next(t); ev.Revision != p.Revision+1 {
 		t.Fatalf("event %+v", ev)
 	}
-	h.store.Hub().Publish(p.Revision, p.ActivePlay)
+	h.store.Hub().Publish(party.Change{Revision: p.Revision, PlayID: p.ActivePlay})
 	stream.quiet(t)
 }
 

@@ -6,6 +6,10 @@ import (
 	"errors"
 )
 
+// lyricPlainOnly mirrors lyrics.PlainOnly. The store keeps its own copy so the
+// persistence layer never imports the provider layer.
+const lyricPlainOnly = "plain_only"
+
 var (
 	ErrNotManualLyrics = errors.New("lyrics are not manual for this song")
 	ErrLyricsConflict  = errors.New("lyrics changed; try again")
@@ -92,8 +96,7 @@ func (s *Store) MoveLyricLine(ctx context.Context, partyID, playID int64, delta,
 	}
 	defer tx.Rollback()
 
-	p, err := scanParty(tx.QueryRowContext(ctx,
-		`SELECT id, invite, state, current_entry, active_play, revision FROM party WHERE id = ?`, partyID))
+	p, err := partyByID(ctx, tx, partyID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -113,7 +116,7 @@ func (s *Store) MoveLyricLine(ctx context.Context, partyID, playID int64, delta,
 		Scan(&status); err != nil {
 		return 0, 0, err
 	}
-	if status != "plain_only" {
+	if status != lyricPlainOnly {
 		return 0, 0, ErrNotManualLyrics
 	}
 	next := int(lyricLine) + delta
