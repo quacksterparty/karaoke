@@ -1,0 +1,367 @@
+package music
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"quackster/internal/catalog"
+)
+
+// Client talks to one Music Assistant server with a server-only token. The
+// queue and player are fixed by config; nothing here selects an output.
+type Client struct {
+	base       string
+	token      string
+	queueID    string
+	playerID   string
+	tidalID    string
+	playerName string
+	hc         *http.Client
+
+	mu    sync.Mutex
+	cache map[string]catalog.Track
+}
+
+type Config struct {
+	URL      string
+	Token    string
+	PlayerID string
+	QueueID  string
+}
+
+const (
+	cacheLimit   = 500
+	pollInterval = time.Second
+)
+
+func Open(ctx context.Context, cfg Config) (*Client, error) {
+	if cfg.URL == "" || cfg.Token == "" || cfg.PlayerID == "" {
+		return nil, errors.New("MA_URL, MA_TOKEN and MA_PLAYER_ID must be set")
+	}
+	c := &Client{
+		base:     strings.TrimRight(cfg.URL, "/"),
+		token:    cfg.Token,
+		playerID: cfg.PlayerID,
+		queueID:  cfg.QueueID,
+		hc:       &http.Client{Timeout: 20 * time.Second},
+		cache:    map[string]catalog.Track{},
+	}
+	if c.queueID == "" {
+		c.queueID = cfg.PlayerID
+	}
+
+	var players []player
+	if err := c.call(ctx, "players/all", nil, &players); err != nil {
+		return nil, err
+	}
+	found := false
+	for _, p := range players {
+		if p.PlayerID != c.playerID {
+			continue
+		}
+		found = true
+		c.playerName = firstNonEmpty(p.DisplayName, p.Name)
+		if !p.Available {
+			return nil, fmt.Errorf("MA player %q is not available; open the target first", c.playerName)
+		}
+		if len(p.GroupMembers) > 0 {
+			return nil, fmt.Errorf("MA player %q is grouped; Quackster needs a dedicated, non-grouped target", c.playerName)
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("MA player %q not found on %s", c.playerID, c.base)
+	}
+
+	var provs []provider
+	if err := c.call(ctx, "providers", nil, &provs); err != nil {
+		return nil, err
+	}
+	for _, p := range provs {
+		if strings.EqualFold(p.Domain, "tidal") && p.Available {
+			c.tidalID = p.InstanceID
+		}
+	}
+	if c.tidalID == "" {
+		return nil, errors.New("no available TIDAL provider on this Music Assistant server")
+	}
+
+	q, err := c.queue(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("queue %q: %w", c.queueID, err)
+	}
+	if q.QueueID != c.queueID {
+		return nil, fmt.Errorf("queue %q not found (got %q)", c.queueID, q.QueueID)
+	}
+	if err := c.neutralise(ctx); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Client) PlayerName() string { return c.playerName }
+
+// Search returns TIDAL tracks only, keyed by the provider URI MA handed back.
+func (c *Client) Search(ctx context.Context, query string, limit int) ([]catalog.Track, error) {
+	var res searchResults
+	err := c.call(ctx, "music/search", map[string]any{
+		"search_query": query,
+		"media_types":  []string{"track"},
+		"limit":        limit,
+		"providers":    []string{c.tidalID},
+	}, &res)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]catalog.Track, 0, len(res.Tracks))
+	for _, t := range res.Tracks {
+		if !strings.HasPrefix(t.URI, c.tidalID+"://track/") {
+			continue // library:// and other providers are not playable choices here
+		}
+		out = append(out, catalog.Track{
+			Provider:   c.tidalID,
+			ID:         t.URI,
+			Title:      t.Name,
+			Artist:     artistNames(t.Artists),
+			Album:      t.Album.Name,
+			DurationMs: int64(t.Duration) * 1000,
+			CoverURL:   coverURL(t.Metadata.Images),
+		})
+	}
+	c.remember(out)
+	return out, nil
+}
+
+// Lookup resolves a queued track from the bounded search cache. A client can
+// only enqueue something the server itself returned from search.
+func (c *Client) Lookup(_ context.Context, id string) (catalog.Track, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t, ok := c.cache[id]
+	if !ok {
+		return catalog.Track{}, catalog.ErrNotFound
+	}
+	return t, nil
+}
+
+func (c *Client) remember(tracks []catalog.Track) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.cache) >= cacheLimit {
+		// One room, short parties: dropping the cache only means the guest
+		// searches again. A stale ID then fails loudly instead of resolving
+		// to some other recording.
+		c.cache = map[string]catalog.Track{}
+	}
+	for _, t := range tracks {
+		c.cache[t.ID] = t
+	}
+}
+
+func (c *Client) playOne(ctx context.Context, uri string) error {
+	return c.call(ctx, "player_queues/play_media", map[string]any{
+		"queue_id": c.queueID,
+		"media":    []string{uri},
+		"option":   "replace",
+	}, nil)
+}
+
+func (c *Client) neutralise(ctx context.Context) error {
+	if err := c.call(ctx, "player_queues/repeat", map[string]any{"queue_id": c.queueID, "repeat_mode": "off"}, nil); err != nil {
+		return fmt.Errorf("repeat off: %w", err)
+	}
+	if err := c.call(ctx, "player_queues/autoplay", map[string]any{"queue_id": c.queueID, "autoplay_enabled": false}, nil); err != nil {
+		return fmt.Errorf("autoplay off: %w", err)
+	}
+	q, err := c.queue(ctx)
+	if err != nil {
+		return err
+	}
+	if q.ShuffleEnabled {
+		if err := c.call(ctx, "player_queues/shuffle", map[string]any{"queue_id": c.queueID, "shuffle_enabled": false}, nil); err != nil {
+			return fmt.Errorf("shuffle off: %w", err)
+		}
+	}
+	return nil
+}
+
+// Reconcile pauses playback that was already running when Go restarted, but
+// only when the fixed queue still holds that exact track. An unrelated source
+// on the same player is left untouched.
+func (c *Client) Reconcile(ctx context.Context, trackID string) error {
+	if trackID == "" {
+		return nil
+	}
+	q, err := c.queue(ctx)
+	if err != nil {
+		return err
+	}
+	if q.currentURI() != trackID || q.State != "playing" {
+		return nil
+	}
+	return c.call(ctx, "player_queues/pause", map[string]any{"queue_id": c.queueID}, nil)
+}
+
+func (c *Client) queue(ctx context.Context) (*playerQueue, error) {
+	var q playerQueue
+	if err := c.call(ctx, "player_queues/get", map[string]any{"queue_id": c.queueID}, &q); err != nil {
+		return nil, err
+	}
+	return &q, nil
+}
+
+func (c *Client) call(ctx context.Context, command string, args map[string]any, out any) error {
+	if args == nil {
+		args = map[string]any{}
+	}
+	body, err := json.Marshal(map[string]any{"command": command, "args": args})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	res, err := c.hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("MA %s: %w", command, err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("MA %s: %s: %s", command, res.Status, strings.TrimSpace(string(data)))
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("MA %s: decode: %w", command, err)
+	}
+	return nil
+}
+
+// --- wire types (only the fields Quackster uses) ---
+
+type player struct {
+	PlayerID     string   `json:"player_id"`
+	DisplayName  string   `json:"display_name"`
+	Name         string   `json:"name"`
+	Available    bool     `json:"available"`
+	GroupMembers []string `json:"group_members"`
+}
+
+type provider struct {
+	InstanceID string `json:"instance_id"`
+	Domain     string `json:"domain"`
+	Available  bool   `json:"available"`
+}
+
+type artist struct {
+	Name string `json:"name"`
+}
+
+type image struct {
+	Type               string `json:"type"`
+	Path               string `json:"path"`
+	RemotelyAccessible bool   `json:"remotely_accessible"`
+}
+
+type track struct {
+	ItemID   string   `json:"item_id"`
+	Provider string   `json:"provider"`
+	Name     string   `json:"name"`
+	URI      string   `json:"uri"`
+	Duration int      `json:"duration"`
+	Artists  []artist `json:"artists"`
+	Album    struct {
+		Name string `json:"name"`
+	} `json:"album"`
+	Metadata struct {
+		Images []image `json:"images"`
+	} `json:"metadata"`
+}
+
+type searchResults struct {
+	Tracks []track `json:"tracks"`
+}
+
+type queueItem struct {
+	QueueItemID string `json:"queue_item_id"`
+	Name        string `json:"name"`
+	Duration    int    `json:"duration"`
+	MediaItem   *struct {
+		URI  string `json:"uri"`
+		Name string `json:"name"`
+	} `json:"media_item"`
+}
+
+type playerQueue struct {
+	QueueID         string     `json:"queue_id"`
+	State           string     `json:"state"`
+	Ended           bool       `json:"ended"`
+	ElapsedTime     float64    `json:"elapsed_time"`
+	Items           int        `json:"items"`
+	RepeatMode      string     `json:"repeat_mode"`
+	AutoplayEnabled bool       `json:"autoplay_enabled"`
+	ShuffleEnabled  bool       `json:"shuffle_enabled"`
+	CurrentItem     *queueItem `json:"current_item"`
+	NextItem        *queueItem `json:"next_item"`
+}
+
+func (q *playerQueue) currentURI() string {
+	if q.CurrentItem == nil || q.CurrentItem.MediaItem == nil {
+		return ""
+	}
+	return q.CurrentItem.MediaItem.URI
+}
+
+// onItem reports whether the queue's current item is the one we started.
+func (q *playerQueue) onItem(itemID string) bool {
+	return itemID != "" && q.CurrentItem != nil && q.CurrentItem.QueueItemID == itemID
+}
+
+func artistNames(as []artist) string {
+	names := make([]string, 0, len(as))
+	for _, a := range as {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// coverURL accepts only public HTTPS artwork from TIDAL's own image host, so
+// guest browsers never fetch a MA proxy URL that carries our credentials.
+func coverURL(images []image) string {
+	for _, img := range images {
+		u, err := url.Parse(img.Path)
+		if err != nil || u.Scheme != "https" {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		if host == "tidal.com" || strings.HasSuffix(host, ".tidal.com") {
+			return u.String()
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

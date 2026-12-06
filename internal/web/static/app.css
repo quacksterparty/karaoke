@@ -1,0 +1,658 @@
+:root {
+	color-scheme: dark;
+	--bg: #120f12;
+	--surface: #1e1a1d;
+	--surface-2: #2a2427;
+	--text: #f6f1ee;
+	--muted: #b9aeb2;
+	--accent: #ffab80;
+	--danger: #ff8a7a;
+	--radius: 16px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	min-height: 100%;
+}
+
+body {
+	background: var(--bg);
+	color: var(--text);
+	font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+	line-height: 1.4;
+	-webkit-font-smoothing: antialiased;
+}
+
+a {
+	color: var(--accent);
+}
+
+h1,
+h2 {
+	margin: 0;
+	line-height: 1.15;
+}
+
+h1 {
+	font-size: 1.6rem;
+}
+
+h2 {
+	font-size: 1.25rem;
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.small {
+	font-size: 0.85rem;
+}
+
+.eyebrow {
+	margin: 0 0 0.5rem;
+	text-transform: uppercase;
+	letter-spacing: 0.12em;
+	font-size: 0.72rem;
+	color: var(--muted);
+}
+
+.error {
+	margin: 0 0 0.75rem;
+	padding: 0.6rem 0.8rem;
+	border-radius: 10px;
+	background: rgba(255, 138, 122, 0.12);
+	color: var(--danger);
+}
+
+.sheet {
+	max-width: 34rem;
+	margin: 0 auto;
+	padding: 1rem 1rem 4rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.9rem;
+}
+
+.sheet.narrow {
+	max-width: 26rem;
+	padding-top: 3rem;
+}
+
+.bar {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	flex-wrap: wrap;
+}
+
+.card {
+	background: var(--surface);
+	border-radius: var(--radius);
+	padding: 1rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+.card.now {
+	background: var(--surface-2);
+}
+
+.stack {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+label {
+	font-weight: 600;
+	font-size: 0.9rem;
+}
+
+input {
+	width: 100%;
+	padding: 0.8rem 0.9rem;
+	font: inherit;
+	color: var(--text);
+	background: var(--surface-2);
+	border: 1px solid #3a3235;
+	border-radius: 12px;
+}
+
+input:focus-visible,
+button:focus-visible,
+a:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+button {
+	font: inherit;
+	font-weight: 650;
+	padding: 0.8rem 1.1rem;
+	min-height: 2.75rem;
+	border: 0;
+	border-radius: 12px;
+	background: var(--accent);
+	color: #24160f;
+	cursor: pointer;
+}
+
+button.ghost {
+	background: transparent;
+	color: var(--text);
+	border: 1px solid #3a3235;
+}
+
+button.danger {
+	background: transparent;
+	color: var(--danger);
+	border: 1px solid var(--danger);
+}
+
+button.small {
+	padding: 0.4rem 0.8rem;
+	min-height: 2.25rem;
+	font-size: 0.85rem;
+	border-radius: 10px;
+}
+
+.pill {
+	display: inline-block;
+	padding: 0.2rem 0.6rem;
+	border-radius: 999px;
+	font-size: 0.75rem;
+	background: rgba(255, 171, 128, 0.16);
+	color: var(--accent);
+	text-transform: capitalize;
+}
+
+.pill.muted {
+	background: rgba(255, 255, 255, 0.06);
+	color: var(--muted);
+}
+
+.pill.boost {
+	background: rgba(255, 171, 128, 0.22);
+}
+
+.results,
+.queue {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+}
+
+.now-head {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+}
+
+.now-cover {
+	width: 56px;
+	height: 56px;
+	border-radius: 10px;
+	object-fit: cover;
+	background: var(--surface-2);
+	flex: 0 0 auto;
+}
+
+.thumb {
+	width: 48px;
+	height: 48px;
+	border-radius: 8px;
+	object-fit: cover;
+	background: var(--surface);
+	flex: 0 0 auto;
+}
+
+.results li,
+.entry {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 0.55rem 0.6rem;
+	border-radius: 12px;
+	background: var(--surface-2);
+}
+
+.results li div,
+.entry .song {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.results li span,
+.entry .song span {
+	font-size: 0.85rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.entry .who {
+	font-size: 0.8rem;
+	color: var(--muted);
+	min-width: 4.5rem;
+	max-width: 6rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.entry.current {
+	outline: 1px solid var(--accent);
+	background: rgba(255, 171, 128, 0.1);
+}
+
+.entry form {
+	margin: 0;
+}
+
+.flash:empty {
+	display: none;
+}
+
+.output-row {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.output-row .grow {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.controls {
+	flex-direction: row;
+	flex-wrap: wrap;
+}
+
+.controls form {
+	margin: 0;
+}
+
+.qr {
+	background: #fff;
+	padding: 12px;
+	border-radius: 12px;
+	width: 220px;
+	height: 220px;
+	image-rendering: pixelated;
+}
+
+/* Stage */
+
+.stage {
+	background: radial-gradient(120% 120% at 50% 0%, #3a2620 0%, var(--bg) 70%);
+	overflow: hidden;
+	height: 100vh;
+}
+
+.stage-root {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+/* The cover should still be recognisable: light blur, a dark scrim for text. */
+.stage-root .art {
+	position: absolute;
+	inset: -6%;
+	background-size: cover;
+	background-position: center;
+	filter: blur(16px) saturate(1.1);
+	opacity: 0.8;
+	transform: scale(1.08);
+	transition: background-image 240ms ease;
+}
+
+.stage-root .scrim {
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(
+		to bottom,
+		rgba(9, 7, 8, 0.5) 0%,
+		rgba(9, 7, 8, 0.68) 55%,
+		rgba(9, 7, 8, 0.94) 100%
+	);
+}
+
+.stage-body {
+	position: relative;
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 0;
+	padding: 5vh 4vw 0;
+}
+
+.lyric-viewport {
+	position: relative;
+	width: min(64rem, 92vw);
+	height: min(54vh, 34rem);
+	overflow: hidden;
+	-webkit-mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
+	mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
+}
+
+.lyric-track {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.7rem;
+	will-change: transform;
+}
+
+.lyric-block {
+	width: 100%;
+	text-align: center;
+	color: var(--muted);
+	font-weight: 650;
+	font-size: clamp(1rem, 1.9vw, 1.8rem);
+	line-height: 1.22;
+	opacity: 0.55;
+	/* Slow fade out of the accent; the active rule fades in quickly. The size
+	   change is animated too; the stage script follows it frame by frame. */
+	transition: color 1400ms ease, opacity 1400ms ease, font-size 300ms ease;
+}
+
+.lyric-block.active {
+	color: var(--accent);
+	font-weight: 800;
+	font-size: clamp(1.6rem, 3.6vw, 3.2rem);
+	opacity: 1;
+	text-wrap: balance;
+	transition: color 320ms ease, opacity 320ms ease, font-size 300ms ease;
+}
+
+.lyric-block.gone {
+	opacity: 0.35;
+}
+
+.lyric-block.placeholder {
+	color: var(--muted);
+}
+
+.lyric-line {
+	margin: 0;
+}
+
+/* Measuring line: same type as the active line, off screen, one row. */
+.measure-active {
+	position: absolute;
+	left: -10000px;
+	top: 0;
+	white-space: nowrap;
+	font-weight: 800;
+	font-size: clamp(1.6rem, 3.6vw, 3.2rem);
+}
+
+/* Lines that would wrap at the active size keep one size in both states. */
+.lyric-block.no-grow,
+.lyric-block.no-grow.active {
+	font-size: clamp(1rem, 1.9vw, 1.8rem);
+}
+
+.lyric-block.active .word {
+	color: var(--text);
+	transition: color 900ms ease;
+}
+
+.lyric-block.active .word.sung {
+	color: var(--accent);
+}
+
+/* The countdown sits in the lyric slot, where the next line would appear. */
+/* The countdown is a slot in the lyric track: it slides in like a line. */
+.ring-slot {
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	width: 100%;
+	padding: 0.2rem 0;
+	transition: opacity 300ms ease;
+}
+
+.ring-slot.off {
+	opacity: 0;
+}
+
+.ring-slot[hidden] {
+	display: none;
+}
+
+.ring {
+	position: relative;
+	width: clamp(2.8rem, 6vh, 4rem);
+	aspect-ratio: 1;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	background: conic-gradient(var(--accent) calc(var(--p, 0) * 1%), rgba(255, 255, 255, 0.14) 0);
+	transition: opacity 200ms ease;
+}
+
+.ring::before {
+	content: "";
+	position: absolute;
+	inset: 9%;
+	border-radius: 50%;
+	background: rgba(14, 10, 12, 0.94);
+}
+
+.ring-count {
+	position: relative;
+	font-weight: 800;
+	font-size: clamp(0.9rem, 1.4vw, 1.2rem);
+	color: var(--accent);
+	font-variant-numeric: tabular-nums;
+}
+
+.ring.held {
+	opacity: 0.6;
+}
+
+
+.qr-box {
+	position: absolute;
+	top: 24px;
+	left: 24px;
+	width: 132px;
+	height: 132px;
+	padding: 8px;
+	border-radius: 12px;
+	background: #fff;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+	touch-action: none;
+	cursor: grab;
+	z-index: 3;
+}
+
+.qr-box.resizing {
+	cursor: nwse-resize;
+}
+
+.qr-img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	image-rendering: pixelated;
+	pointer-events: none;
+}
+
+.qr-handle {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	width: 0;
+	height: 0;
+	border-left: 20px solid transparent;
+	border-bottom: 20px solid var(--accent);
+	border-bottom-right-radius: 12px;
+	cursor: nwse-resize;
+}
+
+.next-row {
+	grid-column: 1 / -1;
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	margin-top: 0.25rem;
+}
+
+.next-row[hidden] {
+	display: none;
+}
+
+.next-cover {
+	width: 40px;
+	height: 40px;
+	border-radius: 8px;
+	object-fit: cover;
+	background: var(--surface-2);
+}
+
+.next-text {
+	color: var(--muted);
+	font-size: clamp(0.8rem, 1.1vw, 1rem);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+
+
+.stage-footer {
+	position: relative;
+	width: min(72rem, 100%);
+	margin: 0 auto;
+	padding: 1rem 4vw 2vh;
+	display: grid;
+	grid-template-columns: auto 1fr;
+	grid-template-rows: auto auto auto;
+	column-gap: 1rem;
+	row-gap: 0.45rem;
+	align-items: center;
+}
+
+.cover {
+	grid-row: 1 / span 2;
+	width: 72px;
+	height: 72px;
+	border-radius: 12px;
+	object-fit: cover;
+	background: var(--surface);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.meta {
+	min-width: 0;
+	grid-row: 1 / span 2;
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+}
+
+.meta-title {
+	margin: 0;
+	font-weight: 800;
+	font-size: clamp(1rem, 1.6vw, 1.4rem);
+}
+
+.meta-sub {
+	margin: 0;
+	color: var(--muted);
+	font-size: clamp(0.8rem, 1.1vw, 1rem);
+}
+
+.progress {
+	grid-column: 1 / -1;
+	height: 5px;
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.12);
+	overflow: hidden;
+}
+
+.progress-fill {
+	height: 100%;
+	width: 0;
+	background: var(--accent);
+	border-radius: inherit;
+	transition: width 400ms linear;
+}
+
+.stage-time {
+	grid-column: 1 / -1;
+	margin: 0;
+}
+
+.idle {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1rem;
+	text-align: center;
+	max-height: 100%;
+	overflow: hidden;
+}
+
+.brand {
+	font-size: clamp(2rem, 5vw, 4rem);
+	letter-spacing: -0.02em;
+}
+
+.idle .qr {
+	width: min(36vh, 360px);
+	height: min(36vh, 360px);
+}
+
+.invite {
+	margin: 0;
+	font-size: clamp(0.8rem, 1.3vw, 1.1rem);
+	color: var(--muted);
+	word-break: break-all;
+}
+
+.idle-queue {
+	max-width: 46rem;
+	width: 100%;
+	text-align: left;
+	font-size: clamp(0.85rem, 1.2vw, 1.05rem);
+	max-height: 22vh;
+	overflow: hidden;
+}
+
+.now-line {
+	margin: 0;
+	font-size: 1.05rem;
+	font-weight: 650;
+	color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	* {
+		transition: none !important;
+		animation: none !important;
+	}
+}

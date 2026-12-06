@@ -1,0 +1,346 @@
+package web
+
+import (
+	"strconv"
+
+	templpkg "github.com/a-h/templ"
+
+	"quackster/internal/party"
+)
+
+templ page(title string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title }</title>
+			<link rel="stylesheet" href={ "/static/app.css?v=" + assetVersion }/>
+			<script src={ "/static/htmx.min.js?v=" + assetVersion } defer></script>
+		</head>
+		<body>
+			{ children... }
+		</body>
+	</html>
+}
+
+templ joinPage(d joinData) {
+	@page("Join the party") {
+		<main class="sheet narrow">
+			<h1>Quackster</h1>
+			<p class="muted">Pick the name the room will see next to your songs.</p>
+			if d.Err != "" {
+				<p class="error" role="alert">{ d.Err }</p>
+			}
+			<form method="post" action={ "/join/" + d.Invite } class="stack">
+				<label for="name">Your name</label>
+				<input id="name" name="name" value={ d.Name } maxlength="32" autocomplete="nickname" required autofocus/>
+				<button type="submit">Join the queue</button>
+			</form>
+		</main>
+	}
+}
+
+templ notice(d noticeData) {
+	<p class="error" role="alert">{ d.Message }</p>
+}
+
+templ roomPage(d roomData) {
+	@page("Quackster") {
+		<main class="sheet">
+			<header class="bar">
+				<h1>Quackster</h1>
+				<span class="pill">{ d.Player }</span>
+				if d.Spent {
+					<span class="pill muted">boost used</span>
+				}
+			</header>
+			<div id="now" hx-get="/room/now" hx-trigger="every 2s, queue-updated from:body" hx-swap="innerHTML">
+				@nowPlaying(nowData{Current: d.Current, PlayID: d.PlayID, Player: d.Me, Cursor: d.Cursor, Lines: d.Lines})
+			</div>
+			<section class="card">
+				<label class="eyebrow" for="q">Find a song</label>
+				<input id="q" type="search" name="q" placeholder="Title or artist" autocomplete="off"
+					hx-get="/room/search" hx-trigger="input changed delay:350ms" hx-target="#results" hx-swap="innerHTML"/>
+				<div id="results"></div>
+			</section>
+			<div id="flash" class="flash"></div>
+			<section class="card">
+				<p class="eyebrow">Queue</p>
+				<div id="queue" hx-get="/room/queue" hx-trigger="every 2s, queue-updated from:body" hx-swap="innerHTML">
+					@queueList(queueData{Queue: d.Queue, Me: d.Me, Spent: d.Spent})
+				</div>
+			</section>
+		</main>
+	}
+}
+
+templ searchResults(d searchData) {
+	if d.Err != "" {
+		<p class="error" role="alert">{ d.Err }</p>
+	}
+	if len(d.Results) == 0 {
+		if len(d.Query) >= 2 {
+			<p class="muted">No songs match that.</p>
+		}
+	} else {
+		<ul class="results">
+			for _, t := range d.Results {
+				<li>
+					if t.CoverURL != "" {
+						<img class="thumb" src={ templpkg.SafeURL(t.CoverURL) } alt="" width="48" height="48" loading="lazy"/>
+					}
+					<div>
+						<strong>{ t.Title }</strong>
+						<span class="muted">{ t.Artist } · { msToClock(t.DurationMs) }</span>
+					</div>
+					<form hx-post="/room/requests" hx-target="#flash" hx-swap="innerHTML">
+						<input type="hidden" name="track" value={ t.ID }/>
+						<button type="submit" class="small">Add</button>
+					</form>
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ queueList(d queueData) {
+	if len(d.Queue) == 0 {
+		<p class="muted">Queue is empty.</p>
+	} else {
+		<ol class="queue">
+			for _, e := range d.Queue {
+				<li class={ entryClass(e) }>
+					<div class="who">{ e.GuestName }</div>
+					<div class="song">
+						<strong>{ e.Title }</strong>
+						<span class="muted">{ e.Artist }</span>
+					</div>
+					if e.BoostSeq.Valid && e.State == "waiting" {
+						<span class="pill boost">boosted</span>
+					}
+					if e.State == "waiting" && e.GuestID == d.Me && !d.Spent {
+						<form hx-post={ boostPath(e.ID) } hx-target="#flash" hx-swap="innerHTML">
+							<button type="submit" class="small ghost">Boost</button>
+						</form>
+					}
+				</li>
+			}
+		</ol>
+	}
+}
+
+templ hostLogin(d hostLoginData) {
+	@page("Quackster host") {
+		<main class="sheet narrow">
+			<h1>Host</h1>
+			if d.Err != "" {
+				<p class="error" role="alert">{ d.Err }</p>
+			}
+			<form method="post" action="/host/login" class="stack">
+				<label for="secret">Host secret</label>
+				<input id="secret" name="secret" type="password" autocomplete="current-password" required autofocus/>
+				<button type="submit">Sign in</button>
+			</form>
+		</main>
+	}
+}
+
+templ hostHome(d hostHomeData) {
+	@page("Quackster host") {
+		<main class="sheet narrow">
+			<h1>No party yet</h1>
+			if d.Err != "" {
+				<p class="error" role="alert">{ d.Err }</p>
+			}
+			<section class="card">
+				<p class="eyebrow">Room output</p>
+				<p class="muted small">Playing on: { d.Output }</p>
+				if len(d.Outputs) > 0 {
+					<p class="muted small">Pick the fixed player for the next party. Playback never moves to another output mid-party.</p>
+					for _, o := range d.Outputs {
+						<form method="post" action="/host/output" class="output-row">
+							<input type="hidden" name="player" value={ o.ID }/>
+							<span class="grow">{ o.Name }</span>
+							if o.Name == d.Output {
+								<span class="pill">selected</span>
+							} else {
+								<button type="submit" class="small ghost">Use</button>
+							}
+						</form>
+					}
+				}
+			</section>
+			<p class="muted">Starting a party creates a fresh invite and queues.</p>
+			<form method="post" action="/host/start-party">
+				<button type="submit">Start a party</button>
+			</form>
+		</main>
+	}
+}
+
+templ hostDashboard(d hostDashData) {
+	@page("Quackster host") {
+		<main class="sheet">
+			<header class="bar">
+				<h1>Host</h1>
+			</header>
+			if d.Err != "" {
+				<p class="error" role="alert">{ d.Err }</p>
+			}
+			<section class="card controls">
+				<form method="post" action="/host/play"><button type="submit">Play / Resume</button></form>
+				<form method="post" action="/host/pause"><button type="submit" class="ghost">Pause</button></form>
+				<form method="post" action="/host/skip"><button type="submit" class="ghost">Skip</button></form>
+				<form method="post" action="/host/end-party" onsubmit="return confirm('End the party and clear the queue?')">
+					<button type="submit" class="danger">End party</button>
+				</form>
+			</section>
+			<div id="host-live" hx-get="/host/live" hx-trigger="every 2s, queue-updated from:body" hx-swap="innerHTML">
+				@hostLive(hostLiveData{Party: d.Party, Queue: d.Queue, Current: d.Current, PlayID: d.PlayID, Cursor: d.Cursor, Lines: d.Lines, Status: d.Status})
+			</div>
+			<section class="card">
+				<p class="eyebrow">Invite</p>
+				<p><a href={ d.JoinURL }>{ d.JoinURL }</a></p>
+				<img class="qr" src={ templpkg.SafeURL(d.QR) } alt="Invite QR code" width="220" height="220"/>
+				<p class="muted">Open <a href="/stage">the stage</a> on the room display.</p>
+			</section>
+			<p class="muted small">Output: { d.Output }</p>
+		</main>
+	}
+}
+
+templ hostLive(d hostLiveData) {
+	if d.Party != nil {
+		<span class="pill">{ d.Party.State }</span>
+		if d.Current != nil {
+			<section class="card">
+				<p class="eyebrow">Playing</p>
+				<div class="now-head">
+					if d.Current.CoverURL != "" {
+						<img class="now-cover" src={ templpkg.SafeURL(d.Current.CoverURL) } alt="" width="56" height="56" loading="lazy"/>
+					}
+					<div>
+						<h2>{ d.Current.Title }</h2>
+						<p class="muted">{ d.Current.Artist } · { d.Current.GuestName }</p>
+					</div>
+				</div>
+				if len(d.Lines) > 0 {
+					<p class="now-line">{ d.line() }</p>
+					<div class="controls">
+						@lineButton(d.PlayID, -1)
+						@lineButton(d.PlayID, 1)
+					</div>
+				} else if d.Status != "instrumental" && d.Status != "looking_up" {
+					<p class="muted small">No timed lyrics for this one.</p>
+					<a class="small" href={ geniusURL(d.Current) } target="_blank" rel="noopener noreferrer">Search Genius</a>
+					<form hx-post="/room/lyrics/paste" hx-target="#flash" hx-swap="innerHTML" class="stack">
+						<textarea name="text" rows="4" maxlength="32000" placeholder="Paste lyrics, one line per row"></textarea>
+						<button type="submit" class="small">Use these lines</button>
+					</form>
+				}
+			</section>
+		}
+		<section class="card">
+			<p class="eyebrow">Queue</p>
+			@hostQueue(d.Queue)
+		</section>
+	}
+}
+
+templ hostQueue(queue []*party.Entry) {
+	if len(queue) == 0 {
+		<p class="muted">Queue is empty.</p>
+	} else {
+		<ol class="queue">
+			for _, e := range queue {
+				<li class={ entryClass(e) }>
+					<div class="who">{ e.GuestName }</div>
+					<div class="song">
+						<strong>{ e.Title }</strong>
+						<span class="muted">{ e.Artist }</span>
+					</div>
+					if e.BoostSeq.Valid && e.State == "waiting" {
+						<span class="pill boost">boosted</span>
+					}
+					if e.State == "waiting" {
+						<form method="post" action={ removePath(e.ID) }>
+							<button type="submit" class="small ghost">Remove</button>
+						</form>
+					}
+				</li>
+			}
+		</ol>
+	}
+}
+
+templ stage() {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>Quackster</title>
+			<link rel="stylesheet" href={ "/static/app.css?v=" + assetVersion }/>
+			<script type="module" src={ "/static/stage.js?v=" + assetVersion }></script>
+		</head>
+		<body class="stage">
+			<main id="stage" class="stage-root" data-state-url="/stage/state">
+				<p class="muted">Loading the stage…</p>
+			</main>
+		</body>
+	</html>
+}
+
+templ nowPlaying(d nowData) {
+	if d.Current == nil {
+		<section class="card now">
+			<p class="muted">Nothing playing yet. The host starts the music.</p>
+		</section>
+	} else {
+		<section class="card now">
+			<p class="eyebrow">Now playing</p>
+			<div class="now-head">
+				if d.Current.CoverURL != "" {
+					<img class="now-cover" src={ templpkg.SafeURL(d.Current.CoverURL) } alt="" width="56" height="56" loading="lazy"/>
+				}
+				<div>
+					<h2>{ d.Current.Title }</h2>
+					<p class="muted">{ d.Current.Artist } · { d.Current.GuestName }</p>
+				</div>
+			</div>
+			if len(d.Lines) > 0 {
+				<p class="now-line">{ d.line() }</p>
+				if d.Current.GuestID == d.Player {
+					<div class="controls">
+						@lineButton(d.PlayID, -1)
+						@lineButton(d.PlayID, 1)
+					</div>
+				}
+			} else if d.Status == "instrumental" {
+				<p class="muted small">Instrumental. Enjoy the silence solo.</p>
+			} else if d.Status == "looking_up" || d.Status == "" {
+				<p class="muted small">Looking up lyrics…</p>
+			} else if d.CanEdit || d.Host {
+				<p class="muted small">No timed lyrics. Paste them and drive the lines from here.</p>
+				<a class="small" href={ geniusURL(d.Current) } target="_blank" rel="noopener noreferrer">Search Genius</a>
+				<form hx-post="/room/lyrics/paste" hx-target="#flash" hx-swap="innerHTML" class="stack">
+					<textarea name="text" rows="4" maxlength="32000" placeholder="Paste lyrics, one line per row"></textarea>
+					<button type="submit" class="small">Use these lines</button>
+				</form>
+			}
+		</section>
+	}
+}
+
+templ lineButton(playID, dir int64) {
+	<form hx-post="/room/lyrics/line" hx-target="#flash" hx-swap="innerHTML">
+		<input type="hidden" name="play" value={ strconv.FormatInt(playID, 10) }/>
+		<input type="hidden" name="dir" value={ strconv.FormatInt(dir, 10) }/>
+		if dir < 0 {
+			<button type="submit" class="ghost">Previous line</button>
+		} else {
+			<button type="submit" class="ghost">Next line</button>
+		}
+	</form>
+}

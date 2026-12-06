@@ -1,0 +1,187 @@
+package party
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"time"
+)
+
+var ErrNoAttempt = errors.New("no playback attempt")
+
+// Engine owns playback transitions: one attempt at a time, identified by the
+// party's active play ID.
+type Engine struct {
+	store *Store
+
+	mu      sync.Mutex
+	target  Target
+	swapped chan struct{}
+}
+
+func NewEngine(store *Store, target Target) *Engine {
+	return &Engine{store: store, target: target, swapped: make(chan struct{}, 1)}
+}
+
+// Target exposes the fixed playback destination for sampling.
+func (e *Engine) Target() Target {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.target
+}
+
+// SetTarget swaps the output between parties and wakes Run so it listens to
+// the new target's events instead of the old one.
+func (e *Engine) SetTarget(t Target) {
+	e.mu.Lock()
+	e.target = t
+	e.mu.Unlock()
+	select {
+	case e.swapped <- struct{}{}:
+	default:
+	}
+}
+
+// Run drains natural-end reports until ctx is cancelled.
+func (e *Engine) Run(ctx context.Context) {
+	for {
+		t := e.Target()
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.swapped:
+		case ev := <-t.Events():
+			e.ended(ctx, ev)
+		}
+	}
+}
+
+func (e *Engine) ended(ctx context.Context, ev Event) {
+	p, err := e.store.Party(ctx)
+	if err != nil || p.ID != ev.PartyID || p.ActivePlay != ev.PlayID {
+		log.Printf("engine: ignoring event %+v (party %v err %v)", ev, p, err)
+		return // stale or duplicate terminal event
+	}
+	if err := e.advance(ctx, p, entryFinished, true); err != nil {
+		log.Printf("engine: advance after end failed: %v", err)
+	}
+}
+
+// Resume starts the next waiting song, or replays/resumes the current one.
+// After a restart the old attempt is gone, so the current request restarts.
+func (e *Engine) Resume(ctx context.Context, partyID int64) error {
+	p, err := e.store.Party(ctx)
+	if err != nil {
+		return err
+	}
+	if !p.CurrentEntry.Valid {
+		return e.advance(ctx, p, "", true)
+	}
+	cur, err := e.store.CurrentEntry(ctx, partyID)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return e.advance(ctx, p, "", true)
+	}
+	attempt := e.attempt(p, cur)
+	if _, ok := e.Target().Snapshot(ctx, attempt); ok {
+		if err := e.Target().Resume(ctx, attempt); err != nil {
+			return err
+		}
+		_, err = e.store.SetState(ctx, p.ID, StateRunning)
+		return err
+	}
+	p, err = e.store.NewAttempt(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	return e.play(ctx, p, cur)
+}
+
+func (e *Engine) Pause(ctx context.Context, partyID int64) error {
+	p, err := e.store.Party(ctx)
+	if err != nil {
+		return err
+	}
+	if !p.CurrentEntry.Valid {
+		return ErrNotRunning
+	}
+	cur, err := e.store.CurrentEntry(ctx, partyID)
+	if err != nil {
+		return err
+	}
+	if cur != nil {
+		if err := e.Target().Pause(ctx, e.attempt(p, cur)); err != nil {
+			return err
+		}
+	}
+	_, err = e.store.SetState(ctx, p.ID, StatePaused)
+	return err
+}
+
+// Skip closes the current attempt. While paused it prepares the next entry
+// without starting it.
+func (e *Engine) Skip(ctx context.Context, partyID int64) error {
+	p, err := e.store.Party(ctx)
+	if err != nil {
+		return err
+	}
+	if !p.CurrentEntry.Valid {
+		return ErrNotRunning
+	}
+	if err := e.Target().Stop(ctx); err != nil {
+		return err
+	}
+	return e.advance(ctx, p, entrySkipped, p.State == StateRunning)
+}
+
+func (e *Engine) End(ctx context.Context, partyID int64) error {
+	if err := e.Target().Stop(ctx); err != nil {
+		// Still clear the party: a check that cannot stop the room must not
+		// keep the invite alive.
+		_ = e.store.EndParty(ctx, partyID)
+		return err
+	}
+	return e.store.EndParty(ctx, partyID)
+}
+
+func (e *Engine) advance(ctx context.Context, p *Party, outcome string, running bool) error {
+	next, entry, err := e.store.Advance(ctx, p.ID, p.ActivePlay, outcome, running)
+	if errors.Is(err, ErrStale) {
+		return nil // another terminal event already advanced this attempt
+	}
+	if err != nil {
+		return err
+	}
+	if entry == nil || !running {
+		if entry == nil {
+			return e.Target().Stop(ctx)
+		}
+		return nil
+	}
+	return e.play(ctx, next, entry)
+}
+
+func (e *Engine) attempt(p *Party, entry *Entry) Attempt {
+	return Attempt{
+		PartyID:  p.ID,
+		PlayID:   p.ActivePlay,
+		TrackID:  entry.TrackID,
+		Duration: time.Duration(entry.DurationMs) * time.Millisecond,
+	}
+}
+
+func (e *Engine) play(ctx context.Context, p *Party, entry *Entry) error {
+	err := e.Target().Play(ctx, e.attempt(p, entry))
+	if err != nil {
+		// Keep the request for an explicit Resume retry instead of skipping on.
+		if _, serr := e.store.SetState(ctx, p.ID, StatePaused); serr != nil {
+			return errors.Join(err, serr)
+		}
+		return err
+	}
+	_, err = e.store.SetState(ctx, p.ID, StateRunning)
+	return err
+}

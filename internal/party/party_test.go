@@ -1,0 +1,503 @@
+package party
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"quackster/internal/catalog"
+)
+
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func joinTests(t *testing.T, s *Store, names ...string) (*Party, []*Guest) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := s.EnsureParty(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guests []*Guest
+	for _, n := range names {
+		g, err := s.Join(ctx, p.ID, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		guests = append(guests, g)
+	}
+	return p, guests
+}
+
+var (
+	songA = catalog.Track{Provider: "fake", ID: "a", Title: "A", Artist: "x", DurationMs: 200_000}
+	songB = catalog.Track{Provider: "fake", ID: "b", Title: "B", Artist: "x", DurationMs: 200_000}
+	songC = catalog.Track{Provider: "fake", ID: "c", Title: "C", Artist: "x", DurationMs: 200_000}
+	songD = catalog.Track{Provider: "fake", ID: "d", Title: "D", Artist: "x", DurationMs: 200_000}
+	songE = catalog.Track{Provider: "fake", ID: "e", Title: "E", Artist: "x", DurationMs: 200_000}
+)
+
+func queueIDs(t *testing.T, s *Store, partyID int64) []int64 {
+	t.Helper()
+	q, err := s.Queue(context.Background(), partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]int64, len(q))
+	for i, e := range q {
+		ids[i] = e.ID
+	}
+	return ids
+}
+
+func TestWaitingCapAndDuplicates(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	g := gs[0]
+
+	for _, tr := range []catalog.Track{songA, songB, songC} {
+		if _, err := s.Request(ctx, p.ID, g.ID, tr); err != nil {
+			t.Fatalf("request %s: %v", tr.ID, err)
+		}
+	}
+	if _, err := s.Request(ctx, p.ID, g.ID, songD); !errors.Is(err, ErrTooManyWaiting) {
+		t.Fatalf("4th waiting request: got %v", err)
+	}
+	if _, err := s.Request(ctx, p.ID, g.ID, songA); !errors.Is(err, ErrDuplicateSong) {
+		t.Fatalf("duplicate request: got %v", err)
+	}
+	if got := len(queueIDs(t, s, p.ID)); got != 3 {
+		t.Fatalf("queue len = %d, want 3", got)
+	}
+}
+
+func TestBoostOrderAndOnce(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada", "Bob")
+	ada, bob := gs[0], gs[1]
+
+	a, _ := s.Request(ctx, p.ID, ada.ID, songA)
+	if _, err := s.Request(ctx, p.ID, bob.ID, songB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Request(ctx, p.ID, ada.ID, songC); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Boost(ctx, p.ID, ada.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Boost(ctx, p.ID, ada.ID, a.ID); !errors.Is(err, ErrBoostSpent) {
+		t.Fatalf("second boost: got %v", err)
+	}
+	ids := queueIDs(t, s, p.ID)
+	if len(ids) != 3 || ids[0] != a.ID {
+		t.Fatalf("queue order = %v, want boosted first", ids)
+	}
+	// A guest cannot boost someone else's entry, and a boost must not spend the
+	// other guest's boost.
+	if err := s.Boost(ctx, p.ID, bob.ID, a.ID); !errors.Is(err, ErrNotYourEntry) {
+		t.Fatalf("foreign boost: got %v", err)
+	}
+}
+
+func TestBoostRaceSpendsOnce(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	g := gs[0]
+	e, err := s.Request(ctx, p.ID, g.ID, songA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([]error, 8)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i] = s.Boost(ctx, p.ID, g.ID, e.ID)
+		}(i)
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range results {
+		if err == nil {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("successful boosts = %d, want 1", ok)
+	}
+}
+
+func TestConcurrentRequestsKeepOrder(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada", "Bob")
+
+	var wg sync.WaitGroup
+	for i, tr := range []catalog.Track{songA, songB, songC, songD} {
+		wg.Add(1)
+		go func(i int, tr catalog.Track) {
+			defer wg.Done()
+			if _, err := s.Request(ctx, p.ID, gs[i%2].ID, tr); err != nil {
+				t.Errorf("request: %v", err)
+			}
+		}(i, tr)
+	}
+	wg.Wait()
+	ids := queueIDs(t, s, p.ID)
+	if len(ids) != 4 {
+		t.Fatalf("queue = %v", ids)
+	}
+	for i := 1; i < len(ids); i++ {
+		if ids[i] <= ids[i-1] {
+			t.Fatalf("queue not in enqueue order: %v", ids)
+		}
+	}
+}
+
+func TestSkipRacingEndedAdvancesOnce(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	engine := NewEngine(s, NewFakeTarget())
+
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songB); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.Party(ctx)
+	firstPlay := p.ActivePlay
+
+	// Simulate skip and natural end for the same attempt at once.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = engine.Skip(ctx, p.ID) }()
+	go func() {
+		defer wg.Done()
+		engine.ended(ctx, Event{PartyID: p.ID, PlayID: firstPlay})
+	}()
+	wg.Wait()
+
+	p, _ = s.Party(ctx)
+	q, err := s.Queue(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q) != 1 || q[0].Title != "B" {
+		t.Fatalf("queue after race = %+v, want only B", q)
+	}
+	if p.State != StateRunning {
+		t.Fatalf("state = %s, want running", p.State)
+	}
+}
+
+func TestSkipWhilePausedPreparesNext(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	engine := NewEngine(s, NewFakeTarget())
+
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songB); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Pause(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Skip(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.Party(ctx)
+	cur, err := s.CurrentEntry(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur == nil || cur.Title != "B" {
+		t.Fatalf("current = %+v, want B", cur)
+	}
+	if p.State != StatePaused {
+		t.Fatalf("state = %s, want paused", p.State)
+	}
+}
+
+func TestRestartRequiresResume(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, gs := joinTests(t, s, "Ada", "Bob")
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Request(ctx, p.ID, gs[1].ID, songB); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(s, NewFakeTarget())
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.Party(ctx)
+	invite := before.Invite
+	s.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	after, err := s2.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Invite != invite || after.State != StatePaused {
+		t.Fatalf("after restart: invite=%s state=%s", after.Invite, after.State)
+	}
+	if after.ActivePlay == before.ActivePlay {
+		t.Fatal("old attempt was not invalidated on restart")
+	}
+	cur, err := s2.CurrentEntry(ctx, after.ID)
+	if err != nil || cur == nil || cur.Title != "A" {
+		t.Fatalf("current after restart = %+v, %v", cur, err)
+	}
+	if _, ok := s2.LookupSession(ctx, "anything"); ok {
+		t.Fatal("sessions must not survive an unknown token")
+	}
+	if _, err := s2.GuestByID(ctx, gs[0].ID); err != nil {
+		t.Fatalf("guest lost on restart: %v", err)
+	}
+}
+
+func TestLastSongEndsTheQueue(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	engine := NewEngine(s, NewFakeTarget())
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.Party(ctx)
+	engine.ended(ctx, Event{PartyID: p.ID, PlayID: p.ActivePlay})
+
+	p, err := s.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.State != StateIdle || p.CurrentEntry.Valid {
+		t.Fatalf("after the last song: state=%s current=%v, want idle and no current", p.State, p.CurrentEntry)
+	}
+	cur, err := s.CurrentEntry(ctx, p.ID)
+	if err != nil || cur != nil {
+		t.Fatalf("current entry = %+v, %v", cur, err)
+	}
+}
+
+func TestEndPartyClearsEverything(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	tok, err := s.NewSession(ctx, "guest", p.ID, gs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(s, NewFakeTarget())
+	if err := engine.End(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PartyByInvite(ctx, p.Invite); !errors.Is(err, ErrNoParty) {
+		t.Fatalf("invite still valid after end: %v", err)
+	}
+	if _, ok := s.LookupSession(ctx, tok); ok {
+		t.Fatal("guest session survived end party")
+	}
+	if _, err := s.GuestByID(ctx, gs[0].ID); err == nil {
+		t.Fatal("guest row survived end party")
+	}
+}
+
+func TestNaturalEndAdvancesOnceUnderRace(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	player := NewFakeTarget()
+	engine := NewEngine(s, player)
+
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songB); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := s.Party(ctx)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			engine.ended(ctx, Event{PartyID: p.ID, PlayID: active.ActivePlay})
+		}()
+	}
+	wg.Wait()
+	q, err := s.Queue(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q) != 1 || q[0].Title != "B" {
+		t.Fatalf("queue = %+v, want only B", q)
+	}
+	time.Sleep(10 * time.Millisecond)
+}
+
+type failingTarget struct {
+	err     error
+	stopErr error
+	events  chan Event
+}
+
+func (f *failingTarget) Play(context.Context, Attempt) error   { return f.err }
+func (f *failingTarget) Pause(context.Context, Attempt) error  { return nil }
+func (f *failingTarget) Resume(context.Context, Attempt) error { return f.err }
+func (f *failingTarget) Stop(context.Context) error            { return f.stopErr }
+func (f *failingTarget) Snapshot(context.Context, Attempt) (Snapshot, bool) {
+	return Snapshot{}, false
+}
+func (f *failingTarget) Events() <-chan Event { return f.events }
+
+func TestProviderFailureKeepsCurrentRequest(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	target := &failingTarget{err: errors.New("target down"), events: make(chan Event, 1)}
+	engine := NewEngine(s, target)
+
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songB); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Resume(ctx, p.ID); err == nil {
+		t.Fatal("failed start must surface to the host")
+	}
+	p, _ = s.Party(ctx)
+	if p.State != StatePaused {
+		t.Fatalf("state = %s, want paused", p.State)
+	}
+	cur, err := s.CurrentEntry(ctx, p.ID)
+	if err != nil || cur == nil || cur.Title != "A" {
+		t.Fatalf("current = %+v, %v; a failed start must not consume the entry", cur, err)
+	}
+	q, _ := s.Queue(ctx, p.ID)
+	if len(q) != 2 || q[1].Title != "B" {
+		t.Fatalf("queue after failure = %+v", q)
+	}
+}
+
+func TestEndPartyClearsEvenIfTargetFails(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, _ := joinTests(t, s, "Ada")
+	target := &failingTarget{stopErr: errors.New("target down"), events: make(chan Event, 1)}
+	engine := NewEngine(s, target)
+	if err := engine.End(ctx, p.ID); err == nil {
+		t.Fatal("expected target failure to be reported")
+	}
+	if _, err := s.Party(ctx); !errors.Is(err, ErrNoParty) {
+		t.Fatalf("party survived a failed end: %v", err)
+	}
+}
+
+func TestEngineFollowsSwappedTarget(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	t1, t2 := NewFakeTarget(), NewFakeTarget()
+	engine := NewEngine(s, t1)
+	go engine.Run(ctx)
+
+	for _, tr := range []catalog.Track{songA, songB} {
+		if _, err := s.Request(ctx, p.ID, gs[0].ID, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = s.Party(ctx)
+	playID := p.ActivePlay
+
+	engine.SetTarget(t2)
+	time.Sleep(150 * time.Millisecond)
+
+	// The old target's event must not advance the queue after the swap.
+	t1.ch <- Event{PartyID: p.ID, PlayID: playID}
+	time.Sleep(300 * time.Millisecond)
+	cur, err := s.CurrentEntry(ctx, p.ID)
+	if err != nil || cur == nil || cur.Title != "A" {
+		t.Fatalf("stale target advanced the queue: %+v %v", cur, err)
+	}
+
+	t2.ch <- Event{PartyID: p.ID, PlayID: playID}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, err = s.CurrentEntry(ctx, p.ID)
+		if err == nil && cur != nil && cur.Title == "B" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("new target's end did not advance: %+v %v", cur, err)
+}
+
+func TestOutputChoicePersists(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	if _, _, ok := s.Output(ctx); ok {
+		t.Fatal("fresh store already has an output choice")
+	}
+	if err := s.SaveOutput(ctx, "p1", "Web (Firefox on Linux)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveOutput(ctx, "p2", "Kitchen"); err != nil {
+		t.Fatal(err)
+	}
+	id, name, ok := s.Output(ctx)
+	if !ok || id != "p2" || name != "Kitchen" {
+		t.Fatalf("output = %q %q %v", id, name, ok)
+	}
+}
