@@ -33,7 +33,8 @@ var (
 )
 
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	hub *Hub
 }
 
 type Party struct {
@@ -90,11 +91,26 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, hub: NewHub()}
 	// A crash must not look like a playing attempt on recovery: keep the
 	// current request, invalidate its attempt, wait for an explicit Resume.
-	_, err = db.Exec(`UPDATE party SET state = 'paused', active_play = active_play + 1, revision = revision + 1 WHERE state = 'running'`)
+	tx, err := db.Begin()
 	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE revision SET value = value + 1`); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, fmt.Errorf("recover: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE party SET state = 'paused', active_play = active_play + 1,
+		revision = (SELECT value FROM revision) WHERE state = 'running'`); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, fmt.Errorf("recover: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("recover: %w", err)
 	}
@@ -165,11 +181,27 @@ func (s *Store) EnsureParty(ctx context.Context) (*Party, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO party (invite) VALUES (?)`, invite[:32])
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	return s.Party(ctx)
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE revision SET value = value + 1`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO party (invite, revision) VALUES (?, (SELECT value FROM revision))`, invite[:32]); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	p, err = s.Party(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.publish(ctx)
+	return p, nil
 }
 
 func (s *Store) Party(ctx context.Context) (*Party, error) {
@@ -197,8 +229,36 @@ func scanParty(row rowScanner) (*Party, error) {
 }
 
 func (s *Store) bumpRevision(ctx context.Context, tx *sql.Tx, partyID int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE party SET revision = revision + 1 WHERE id = ?`, partyID)
+	if _, err := tx.ExecContext(ctx, `UPDATE revision SET value = value + 1`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE party SET revision = (SELECT value FROM revision) WHERE id = ?`, partyID)
 	return err
+}
+
+// Revision is the current counter. It is served even without a party, so an
+// ended party is a newer revision than the party's own last one.
+func (s *Store) Revision(ctx context.Context) int64 {
+	var v int64
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM revision WHERE id = 1`).Scan(&v); err != nil {
+		return 0
+	}
+	return v
+}
+
+// Hub is the one fan-out point for open streams.
+func (s *Store) Hub() *Hub { return s.hub }
+
+// publish wakes every open stream after a committed mutation. A missing party
+// publishes the bare counter so clients drop the view they still show.
+func (s *Store) publish(ctx context.Context) {
+	p, err := s.Party(ctx)
+	if err != nil {
+		s.hub.Publish(s.Revision(ctx), 0)
+		return
+	}
+	s.hub.Publish(p.Revision, p.ActivePlay)
 }
 
 // EndParty stops playback, drops the invite and all guest data for this party.
@@ -214,7 +274,14 @@ func (s *Store) EndParty(ctx context.Context, partyID int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM party WHERE id = ?`, partyID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if _, err := tx.ExecContext(ctx, `UPDATE revision SET value = value + 1`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.publish(ctx)
+	return nil
 }
 
 // NewSession stores only a hash of the issued cookie token.

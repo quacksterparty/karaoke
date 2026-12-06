@@ -61,7 +61,10 @@ func (d searchData) Render(ctx context.Context, w io.Writer) error {
 	return searchResults(d).Render(ctx, w)
 }
 
-type noticeData struct{ Message string }
+type noticeData struct {
+	Message string
+	OK      bool
+}
 
 func (d noticeData) Render(ctx context.Context, w io.Writer) error {
 	return notice(d).Render(ctx, w)

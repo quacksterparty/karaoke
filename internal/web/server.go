@@ -113,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /stage/qr", s.stageQR)
 	mux.HandleFunc("GET /stage", s.stagePage)
 	mux.HandleFunc("GET /stage/state", s.stageState)
+	mux.HandleFunc("GET /events", s.events)
 	mux.HandleFunc("GET /room/now", s.roomNow)
 	mux.HandleFunc("POST /room/lyrics/line", s.lyricsLine)
 	mux.HandleFunc("POST /room/lyrics/paste", s.lyricsPaste)
@@ -399,7 +400,7 @@ func (s *Server) roomRequest(w http.ResponseWriter, r *http.Request) {
 		}})
 	}
 	w.Header().Set("HX-Trigger", "queue-updated")
-	w.WriteHeader(http.StatusNoContent)
+	s.render(w, r, http.StatusOK, noticeData{OK: true, Message: "Added " + track.Title + " to the queue."})
 }
 
 func requestError(err error) string {
@@ -428,8 +429,16 @@ func (s *Server) roomBoost(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusConflict, noticeData{Message: boostError(err)})
 		return
 	}
+	msg := "Your song moves to the front of the queue."
+	if queue, err := s.store.Queue(r.Context(), p.ID); err == nil {
+		for _, e := range queue {
+			if e.ID == id {
+				msg = "Boosted " + e.Title + " to the front of the queue."
+			}
+		}
+	}
 	w.Header().Set("HX-Trigger", "queue-updated")
-	w.WriteHeader(http.StatusNoContent)
+	s.render(w, r, http.StatusOK, noticeData{OK: true, Message: msg})
 }
 
 func boostError(err error) string {
@@ -628,6 +637,8 @@ func (s *Server) hostSelectOutput(w http.ResponseWriter, r *http.Request) {
 
 func actionError(err error) string {
 	switch {
+	case errors.Is(err, party.ErrStale):
+		return "That song already changed. Press Skip again."
 	case errors.Is(err, party.ErrNotRunning):
 		return "Nothing is playing right now."
 	default:
@@ -656,8 +667,11 @@ func (s *Server) hostPause(ctx context.Context, p *party.Party, _ http.ResponseW
 	return s.engine.Pause(ctx, p.ID)
 }
 
-func (s *Server) hostSkip(ctx context.Context, p *party.Party, _ http.ResponseWriter, _ *http.Request) error {
-	return s.engine.Skip(ctx, p.ID)
+func (s *Server) hostSkip(ctx context.Context, p *party.Party, _ http.ResponseWriter, r *http.Request) error {
+	// The host page sends the attempt it was showing; a missing one means "skip
+	// whatever is current" (an old page or a plain form).
+	play, _ := strconv.ParseInt(r.FormValue("play"), 10, 64)
+	return s.engine.Skip(ctx, p.ID, play)
 }
 
 func (s *Server) hostEndParty(ctx context.Context, p *party.Party, _ http.ResponseWriter, _ *http.Request) error {

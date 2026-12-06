@@ -8,13 +8,13 @@
 section is where the work actually stands. Nothing here overrides the spec — read the
 spec for intent, this for state.
 
-| Milestone | State |
-| --- | --- |
-| 0. Playback spike | Done with Music Assistant, recorded in `docs/playback-spike.md`. TIDAL Web SDK was not used: MA already owns TIDAL playback and exposes `POST /api`. Two full tracks ran to their natural ends in sequence through the app, then the party went idle. |
-| 1. Room, invite, queue | Done. SQLite (`modernc.org/sqlite`, pure Go), opaque cookies, 128-bit invites, one party at a time, boost/waiting-cap/duplicate invariants, restart recovery. |
-| 2. Winning player + host controls | Done against MA: fixed player validated at startup, one-item queue via `option=replace`, repeat/autoplay/shuffle forced off, predicted end + `ended` confirmation, host Play/Pause/Skip/Remove/End, target swap between parties. |
-| 3. Lyrics | Done: dux-go (`v1.6.3-0.20261202211837-7e490b384678`), worker pool with coalescing, normalised statuses, paste + manual lines, stage renderer, word timing, countdown ring, reduced motion. |
-| 4. Package + rehearsal | Partly done: docs, config validation, embedded assets, checks. The device rehearsal on the real room display is still the user's job. |
+| Milestone                         | State                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0. Playback spike                 | Done with Music Assistant, recorded in `docs/playback-spike.md`. TIDAL Web SDK was not used: MA already owns TIDAL playback and exposes `POST /api`. Two full tracks ran to their natural ends in sequence through the app, then the party went idle.                                                                                             |
+| 1. Room, invite, queue            | Done. SQLite (`modernc.org/sqlite`, pure Go), opaque cookies, 128-bit invites, one party at a time, boost/waiting-cap/duplicate invariants, restart recovery.                                                                                                                                                                                     |
+| 2. Winning player + host controls | Done against MA: fixed player validated at startup, one-item queue via `option=replace`, repeat/autoplay/shuffle forced off, predicted end + `ended` confirmation, host Play/Pause/Skip/Remove/End, target swap between parties.                                                                                                                  |
+| 3. Lyrics                         | Done: dux-go (`v1.6.3-0.20261202211837-7e490b384678`), worker pool with coalescing, normalised statuses, paste + manual lines, stage renderer, word timing, countdown ring, reduced motion.                                                                                                                                                       |
+| 4. Package + rehearsal            | Built, not rehearsed: provider/output setup, LAN/HTTPS troubleshooting, token storage, backups and restart behaviour are in `README.md` ("Party machine"); config is validated at startup; assets are embedded. The checks below pass on the fake backend and in CI shape. The device rehearsal on the real room display is still the user's job. |
 
 ### What exists in the repo
 
@@ -25,8 +25,9 @@ spec for intent, this for state.
 - `internal/music/` — MA client, playback target, switcher (host-side output choice).
 - `internal/lyrics/` — dux-go wrapper, normalisation, paste validation, worker pool,
   stage fixture (`internal/lyrics/lyrics.go` `fixture()`).
-- `internal/web/` — handlers, templ pages, SSE-ready state JSON, static assets
-  (`app.css`, `lyrics.js`, `stage.js`, `htmx.min.js`, `package.json` for node ESM tests).
+- `internal/web/` — handlers, templ pages, SSE push (`events.go`, hub on the store),
+  static assets (`app.css`, `lyrics.js`, `stage.js`, `events.js`, `live.js`, `htmx.min.js`,
+  `package.json` for node ESM tests).
 - `docs/playback-spike.md` — spike result and the MA quirks the integration depends on.
 
 ### Run and check
@@ -45,12 +46,24 @@ CGO_ENABLED=0 go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 CC=clang go test -race ./...      # no gcc here; clang works
 CGO_ENABLED=0 go vet ./...
-node --test internal/web/static/lyrics.test.js
+node --test internal/web/static/lyrics.test.js internal/web/static/events.test.js
 ```
 
 Config: `PUBLIC_URL`, `LISTEN_ADDR`, `DATA_DIR`, `HOST_SECRET`, `MA_URL`, `MA_TOKEN`,
 `MA_PLAYER_ID`, `MA_QUEUE_ID`. Token files live outside the repo
 (`~/.config/quackster/ma.env`).
+
+### Checks last run (2026-12-06)
+
+| Check                                                                          | Result                                                  |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `templ generate ./...`                                                         | Passed, `updates=0` — committed `*_templ.go` is current |
+| `go test ./...`                                                                | Passed (`party`, `web`, `lyrics`, `music`)              |
+| `go test -race ./...`                                                          | Passed (CGO + clang)                                    |
+| `go vet ./...`                                                                 | Passed                                                  |
+| `go build ./cmd/quackster`                                                     | Passed                                                  |
+| `node --test lyrics.test.js events.test.js`                                    | Passed, 12 tests                                        |
+| Device rehearsal (lyric size/contrast, QR placement, colour fade, real phones) | Not run — needs the room display                        |
 
 ### Behaviour that was hard-won (do not regress it)
 
@@ -65,29 +78,40 @@ Config: `PUBLIC_URL`, `LISTEN_ADDR`, `DATA_DIR`, `HOST_SECRET`, `MA_URL`, `MA_TO
   `Origin: null` on form posts and every POST fails the origin check.
 - **templ sanitises `src`.** Generated `data:` QR images need `templpkg.SafeURL`.
 - **Static files need prefix stripping** (`/static/` + sub-FS) and `Cache-Control:
-  no-cache`: ES modules import each other by relative path, so a `?v=` query on the entry
+no-cache`: ES modules import each other by relative path, so a `?v=` query on the entry
   script does not reach `lyrics.js`.
 - **Empty-queue advance must commit** (`Advance`'s last-song branch). A missing commit
   left the party `running` after the final song for a while.
 - **Coalesced lyric lookups must attach to every waiting entry**, not just the first.
-- **Provider *plain* lyrics advance by line too**; the cursor path must not require
+- **Provider _plain_ lyrics advance by line too**; the cursor path must not require
   `lyric_text` (only pasted text sets that column).
 - **The stage never keeps the previous song's lyrics** on a `play_id` change.
 - **Long lines keep one size** (`no-grow`): growing a line that would wrap makes it
   re-wrap mid-animation.
 - **Ring slots that have been passed stay in the flow, invisible**, or removing them
   shifts every line above in one frame.
+- **The party revision counter outlives the party row** (`revision` table). Ending a
+  party is a newer revision than its last song, so open streams and a reloading stage
+  drop the old view. A revision is never reused: clients only compare numbers.
+- **SSE events must be unnamed** (`data: {...}`, no `event:` line):
+  `EventSource.onmessage` never fires for a named event.
+- **Push is a wake-up, not state**: events carry only kind, revision and play ID, and a
+  client re-fetches its fragment. Duplicates and replays are dropped by revision on
+  both the stream and the page, so nothing re-renders or restarts an animation.
+- **Skip names the attempt it was shown for.** The host controls sit inside the pushed
+  `#host-live` fragment so the Skip form always carries the current play ID; a skip for
+  an attempt that already ended answers "That song already changed" instead of
+  consuming the next song.
 
 ### Open items
 
-1. **SSE push instead of polling** — designed below under "HTTP shape"; not built.
-2. **Device rehearsal** on the actual room display: lyric size and contrast from across
+1. **Device rehearsal** on the actual room display: lyric size and contrast from across
    the room, QR placement, and the colour fade can only be judged there.
-3. **Token storage** on the party machine (currently an env file) and the MA player's
+2. **Token storage** on the party machine (currently an env file) and the MA player's
    lifetime (a browser tab that can sleep).
-4. **Stage DOM has no automated test** — the pure timing functions do (`node --test`),
+3. **Stage DOM has no automated test** — the pure timing functions do (`node --test`),
    the renderer is checked by hand in a browser.
-5. One room per process; no multi-tenant assumptions.
+4. One room per process; no multi-tenant assumptions.
 
 ## What done looks like
 
@@ -152,11 +176,11 @@ Build this with one stage template, CSS and a small JS renderer. Check the stage
 
 ### Minimum persisted state
 
-| Record | Fields that matter |
-| --- | --- |
-| Party | ID, fixed invite, activity state (`idle`, `running`, `paused`), current entry, active play ID, monotonic command/view revision. Only one active party. |
-| Guest/session | Party ID, guest ID, normalized display name, session token hash, spent boost flag. Host and stage sessions are separate from guest identity. |
-| Queue entry | Party ID, entry ID, guest ID, provider + track ID (or MA URI), trusted song metadata, enqueue sequence, nullable boost sequence, entry state (`waiting`, `current`, `finished`, `skipped`, `removed`), optional pasted lyrics. |
+| Record        | Fields that matter                                                                                                                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Party         | ID, fixed invite, activity state (`idle`, `running`, `paused`), current entry, active play ID, monotonic command/view revision. Only one active party.                                                                         |
+| Guest/session | Party ID, guest ID, normalized display name, session token hash, spent boost flag. Host and stage sessions are separate from guest identity.                                                                                   |
+| Queue entry   | Party ID, entry ID, guest ID, provider + track ID (or MA URI), trusted song metadata, enqueue sequence, nullable boost sequence, entry state (`waiting`, `current`, `finished`, `skipped`, `removed`), optional pasted lyrics. |
 
 Use monotonic database sequence values rather than timestamp order. Persist party/guest/queue state together; do not persist a playing claim or guessed timecode as fact. Transient data: driver lease, provider connection, latest player sample, live lyric line and in-flight lookups. Keep provider credentials separate from party data. Include migrations; set foreign keys on the active SQLite connection. One database connection and short transactions are enough for one room. No provider I/O inside a transaction.
 
@@ -170,23 +194,26 @@ Use monotonic database sequence values rather than timestamp order. Persist part
 
 ### HTTP shape
 
-| Endpoint family | Behavior |
-| --- | --- |
-| `GET/POST /join/{invite}`, `GET /room` | Invite validation/name submission, then redirect to clean room URL. Refuse expired/wrong invites. |
-| `GET /room/search`, `GET /room/queue`, `POST /room/requests`, `POST /room/requests/{id}/boost` | Render HTMX fragments. Host can use the guest flow to enqueue their own songs. |
-| `GET /host`, `POST /host/login`, `POST /host/{start-party,play,pause,skip,end-party}`, `POST /host/requests/{id}/remove` | Host-only except login. Room-wide controls carry the relevant party ID and commands targeting a song carry its play ID. |
-| `GET /stage`, `GET /stage/state`, `POST /stage/{claim,heartbeat,event}` | Host-authorized display and JSON snapshot with no secrets; lease/reporting endpoints for TIDAL only. `/stage/state` returns a revision, desired action, play ID, observed state, track details and lyrics/cursor. Use `since`/conditional responses to avoid resending unchanged lyrics. |
-| `POST /room/lyrics/{line,paste}` | Resolve the active attempt and authorize requester or host; validate revision/ID and payload. |
+| Endpoint family                                                                                                          | Behavior                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET/POST /join/{invite}`, `GET /room`                                                                                   | Invite validation/name submission, then redirect to clean room URL. Refuse expired/wrong invites.                                                                                                                                                                                                                          |
+| `GET /room/search`, `GET /room/queue`, `POST /room/requests`, `POST /room/requests/{id}/boost`                           | Render HTMX fragments. Host can use the guest flow to enqueue their own songs. A successful request or boost answers 200 with the `#flash` confirmation (the server's track title) plus `HX-Trigger: queue-updated`, so the queue refreshes in the same swap; a rejected one answers 409 with the error in the same place. |
+| `GET /host`, `POST /host/login`, `POST /host/{start-party,play,pause,skip,end-party}`, `POST /host/requests/{id}/remove` | Host-only except login. Room-wide controls carry the relevant party ID and commands targeting a song carry its play ID.                                                                                                                                                                                                    |
+| `GET /stage`, `GET /stage/state`, `POST /stage/{claim,heartbeat,event}`                                                  | Host-authorized display and JSON snapshot with no secrets; lease/reporting endpoints for TIDAL only. `/stage/state` returns a revision, desired action, play ID, observed state, track details and lyrics/cursor. Use `since`/conditional responses to avoid resending unchanged lyrics.                                   |
+| `POST /room/lyrics/{line,paste}`                                                                                         | Resolve the active attempt and authorize requester or host; validate revision/ID and payload.                                                                                                                                                                                                                              |
 
-Use roughly 2-second HTMX polling for queue fragments and 500 ms polling for stage/control state during a song. No overlapping polls; don't apply revisions older than the last rendered result. Return clear validation, conflict and error messages without exposing internal credentials. On visibility return, refresh immediately. Use local frame updates only for lyric highlighting, not for authoritative queue decisions. Upgrade to push only if the rehearsal shows polling misses the latency target.
+Push is the primary refresh (below). What remains is the resync and the fallback: 12 s HTMX polling for the room and host fragments, and 500 ms polling for `/stage/state` while a song plays, because that poll carries the playback position. No overlapping polls; don't apply revisions older than the last rendered result. Return clear validation, conflict and error messages without exposing internal credentials. On visibility return, refresh immediately. Use local frame updates only for lyric highlighting, not for authoritative queue decisions.
 
-### Push upgrade (SSE) — decided, not built
+### Push upgrade (SSE) — built
 
 Server-Sent Events is the agreed upgrade path. It is not a WebSocket server (which the
 frontend constraint excludes) and it fits the shape of the app: the server pushes, pages
-only need to refresh a fragment.
-
-Keep polling as the fallback and as the resync; add:
+only need to refresh a fragment. Built as specified below, with two deliberate
+deviations: revisions are monotonic across parties (see the hard-won list, which is what
+makes the client rule one comparison), and the stage keeps its 2 s idle / 500 ms
+playing poll because that poll is the lyric position clock, not a refresh poll. Host and
+room use a 12 s slow poll as the resync and as the fallback. Everything else is as
+designed below:
 
 1. `GET /events?kind=stage|host|room&since=<revision>` — `text/event-stream`,
    `Cache-Control: no-store`, `X-Accel-Buffering: no`, flush after every event. Authorise
@@ -207,6 +234,13 @@ Keep polling as the fallback and as the resync; add:
    second; killing the stream falls back to polling; a duplicate or replayed event does
    not re-render or animate anything.
 
+Measured on the fake backend: skip → stage re-render 20 ms, host/room fragment 250 ms
+(background tabs), fallback poll picked a new request up within 14 s with `/events`
+blocked. On the real MA player the same push lands 1.07 s after the tap, because MA's
+own stop call takes that long; the push adds ~0 ms. Tests: `internal/web/events_test.go`
+(auth, mutation, connect sync, duplicate/replay quiet, polling resync, end party),
+`internal/party/party_test.go` (revision monotonic across parties),
+`internal/web/static/events.test.js` (client ignores non-newer revisions).
 
 ## Acceptance checks for the handoff
 

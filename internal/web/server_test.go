@@ -220,13 +220,13 @@ func TestGuestQueueFlow(t *testing.T) {
 	if res, _ := h.post(ada, "/room/requests", url.Values{"track": {"nope"}}); res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unknown track: %d", res.StatusCode)
 	}
-	if res, _ := h.post(ada, "/room/requests", url.Values{"track": {"f1"}}); res.StatusCode != http.StatusNoContent {
+	if res, body := h.post(ada, "/room/requests", url.Values{"track": {"f1"}}); res.StatusCode != http.StatusOK || !strings.Contains(body, "Added Dancing Queen to the queue.") {
 		t.Fatalf("request: %d", res.StatusCode)
 	}
 	if res, body := h.post(ada, "/room/requests", url.Values{"track": {"f1"}}); res.StatusCode != http.StatusConflict || !strings.Contains(body, "already in the queue") {
 		t.Fatalf("duplicate: %d %s", res.StatusCode, body)
 	}
-	if res, _ := h.post(bob, "/room/requests", url.Values{"track": {"f2"}}); res.StatusCode != http.StatusNoContent {
+	if res, _ := h.post(bob, "/room/requests", url.Values{"track": {"f2"}}); res.StatusCode != http.StatusOK {
 		t.Fatalf("bob request: %d", res.StatusCode)
 	}
 
@@ -245,8 +245,8 @@ func TestGuestQueueFlow(t *testing.T) {
 	if res, _ := h.post(bob, boostPath(adaEntry), nil); res.StatusCode != http.StatusConflict {
 		t.Fatalf("foreign boost: %d", res.StatusCode)
 	}
-	if res, _ := h.post(ada, boostPath(adaEntry), nil); res.StatusCode != http.StatusNoContent {
-		t.Fatalf("boost: %d", res.StatusCode)
+	if res, body := h.post(ada, boostPath(adaEntry), nil); res.StatusCode != http.StatusOK || !strings.Contains(body, "Boosted Dancing Queen") {
+		t.Fatalf("boost: %d %s", res.StatusCode, body)
 	}
 	if res, _ := h.post(ada, boostPath(adaEntry), nil); res.StatusCode != http.StatusConflict {
 		t.Fatalf("second boost: %d", res.StatusCode)
@@ -435,7 +435,7 @@ func TestStageRendersForHost(t *testing.T) {
 func (h *harness) lyricsTestEntry(c *http.Client) *party.Entry {
 	h.t.Helper()
 	p := h.party()
-	if res, body := h.post(c, "/room/requests", url.Values{"track": {"f3"}}); res.StatusCode != http.StatusNoContent {
+	if res, body := h.post(c, "/room/requests", url.Values{"track": {"f3"}}); res.StatusCode != http.StatusOK {
 		h.t.Fatalf("request for lyrics test: %d %s", res.StatusCode, body)
 	}
 	host := h.host()
@@ -563,5 +563,45 @@ func TestManualLyricsControl(t *testing.T) {
 	h.post(host, "/host/skip", nil)
 	if line, _, _ := h.store.PartyLyricState(context.Background(), p.ID); line != 0 {
 		t.Fatalf("cursor not reset: %d", line)
+	}
+}
+
+// TestHostSkipNamesTheAttempt keeps a skip that races a natural end from
+// consuming the next song: the page sends the attempt it is looking at.
+func TestHostSkipNamesTheAttempt(t *testing.T) {
+	h := newHarness(t)
+	host := h.host()
+	h.post(host, "/host/start-party", nil)
+	ada := h.guest("Ada")
+	h.post(ada, "/room/requests", url.Values{"track": {"f1"}})
+	h.post(ada, "/room/requests", url.Values{"track": {"f2"}})
+	if res, _ := h.post(host, "/host/play", nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("play: %d", res.StatusCode)
+	}
+	p := h.party()
+	current := fmt.Sprintf("%d", p.ActivePlay)
+
+	// The controls are inside the refreshed fragment, so a phone that has been
+	// open across a song change still sends the current attempt.
+	if res, body := h.get(host, "/host/live"); res.StatusCode != http.StatusOK || !strings.Contains(body, `name="play" value="`+current+`"`) {
+		t.Fatalf("host live has no attempt in the skip form: %s", body)
+	}
+
+	if res, _ := h.post(host, "/host/skip", url.Values{"play": {current}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("skip: %d", res.StatusCode)
+	}
+	cur, err := h.store.CurrentEntry(context.Background(), p.ID)
+	if err != nil || cur == nil || cur.Title != "Bohemian Rhapsody" {
+		t.Fatalf("current after skip = %+v %v", cur, err)
+	}
+
+	// A second tap carrying the attempt that just ended is stale: the song the
+	// host was looking at is gone, so the new one is not consumed as well.
+	if res, body := h.post(host, "/host/skip", url.Values{"play": {current}}); res.StatusCode != http.StatusConflict || !strings.Contains(body, "already changed") {
+		t.Fatalf("stale skip: %d %s", res.StatusCode, body)
+	}
+	cur, _ = h.store.CurrentEntry(context.Background(), p.ID)
+	if cur == nil || cur.Title != "Bohemian Rhapsody" {
+		t.Fatalf("stale skip moved the queue: %+v", cur)
 	}
 }

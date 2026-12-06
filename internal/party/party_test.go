@@ -191,7 +191,7 @@ func TestSkipRacingEndedAdvancesOnce(t *testing.T) {
 	// Simulate skip and natural end for the same attempt at once.
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); _ = engine.Skip(ctx, p.ID) }()
+	go func() { defer wg.Done(); _ = engine.Skip(ctx, p.ID, firstPlay) }()
 	go func() {
 		defer wg.Done()
 		engine.ended(ctx, Event{PartyID: p.ID, PlayID: firstPlay})
@@ -229,7 +229,7 @@ func TestSkipWhilePausedPreparesNext(t *testing.T) {
 	if err := engine.Pause(ctx, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.Skip(ctx, p.ID); err != nil {
+	if err := engine.Skip(ctx, p.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = s.Party(ctx)
@@ -499,5 +499,36 @@ func TestOutputChoicePersists(t *testing.T) {
 	id, name, ok := s.Output(ctx)
 	if !ok || id != "p2" || name != "Kitchen" {
 		t.Fatalf("output = %q %q %v", id, name, ok)
+	}
+}
+
+// TestRevisionOutlivesTheParty keeps the SSE contract honest: a revision is
+// never reused, so a client that ignores anything not newer than what it has
+// still sees the party end and the next party start.
+func TestRevisionOutlivesTheParty(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	playing := p.Revision
+	if err := s.EndParty(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	ended := s.Revision(ctx)
+	if ended <= playing {
+		t.Fatalf("revision after end = %d, playing party was %d", ended, playing)
+	}
+	next, err := s.EnsureParty(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Revision <= ended {
+		t.Fatalf("new party revision = %d, end was %d", next.Revision, ended)
 	}
 }

@@ -17,6 +17,7 @@ templ page(title string) {
 			<title>{ title }</title>
 			<link rel="stylesheet" href={ "/static/app.css?v=" + assetVersion }/>
 			<script src={ "/static/htmx.min.js?v=" + assetVersion } defer></script>
+			<script type="module" src={ "/static/live.js?v=" + assetVersion }></script>
 		</head>
 		<body>
 			{ children... }
@@ -42,12 +43,16 @@ templ joinPage(d joinData) {
 }
 
 templ notice(d noticeData) {
-	<p class="error" role="alert">{ d.Message }</p>
+	if d.OK {
+		<p class="ok" role="status">{ d.Message }</p>
+	} else {
+		<p class="error" role="alert">{ d.Message }</p>
+	}
 }
 
 templ roomPage(d roomData) {
 	@page("Quackster") {
-		<main class="sheet">
+		<main class="sheet" data-events-kind="room" data-events-since={ strconv.FormatInt(d.Party.Revision, 10) }>
 			<header class="bar">
 				<h1>Quackster</h1>
 				<span class="pill">{ d.Player }</span>
@@ -55,7 +60,7 @@ templ roomPage(d roomData) {
 					<span class="pill muted">boost used</span>
 				}
 			</header>
-			<div id="now" hx-get="/room/now" hx-trigger="every 2s, queue-updated from:body" hx-swap="innerHTML">
+			<div id="now" hx-get="/room/now" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
 				@nowPlaying(nowData{Current: d.Current, PlayID: d.PlayID, Player: d.Me, Cursor: d.Cursor, Lines: d.Lines})
 			</div>
 			<section class="card">
@@ -67,7 +72,7 @@ templ roomPage(d roomData) {
 			<div id="flash" class="flash"></div>
 			<section class="card">
 				<p class="eyebrow">Queue</p>
-				<div id="queue" hx-get="/room/queue" hx-trigger="every 2s, queue-updated from:body" hx-swap="innerHTML">
+				<div id="queue" hx-get="/room/queue" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
 					@queueList(queueData{Queue: d.Queue, Me: d.Me, Spent: d.Spent})
 				</div>
 			</section>
@@ -181,22 +186,14 @@ templ hostHome(d hostHomeData) {
 
 templ hostDashboard(d hostDashData) {
 	@page("Quackster host") {
-		<main class="sheet">
+		<main class="sheet" data-events-kind="host" data-events-since={ strconv.FormatInt(d.Party.Revision, 10) }>
 			<header class="bar">
 				<h1>Host</h1>
 			</header>
 			if d.Err != "" {
 				<p class="error" role="alert">{ d.Err }</p>
 			}
-			<section class="card controls">
-				<form method="post" action="/host/play"><button type="submit">Play / Resume</button></form>
-				<form method="post" action="/host/pause"><button type="submit" class="ghost">Pause</button></form>
-				<form method="post" action="/host/skip"><button type="submit" class="ghost">Skip</button></form>
-				<form method="post" action="/host/end-party" onsubmit="return confirm('End the party and clear the queue?')">
-					<button type="submit" class="danger">End party</button>
-				</form>
-			</section>
-			<div id="host-live" hx-get="/host/live" hx-trigger="every 2s, queue-updated from:body" hx-swap="innerHTML">
+			<div id="host-live" hx-get="/host/live" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
 				@hostLive(hostLiveData{Party: d.Party, Queue: d.Queue, Current: d.Current, PlayID: d.PlayID, Cursor: d.Cursor, Lines: d.Lines, Status: d.Status})
 			</div>
 			<section class="card">
@@ -213,6 +210,19 @@ templ hostDashboard(d hostDashData) {
 templ hostLive(d hostLiveData) {
 	if d.Party != nil {
 		<span class="pill">{ d.Party.State }</span>
+		// The controls live in the refreshed fragment: Skip must carry the
+		// attempt the host is looking at, and that changes with every song.
+		<section class="card controls">
+			<form method="post" action="/host/play"><button type="submit">Play / Resume</button></form>
+			<form method="post" action="/host/pause"><button type="submit" class="ghost">Pause</button></form>
+			<form method="post" action="/host/skip">
+				<input type="hidden" name="play" value={ strconv.FormatInt(d.PlayID, 10) }/>
+				<button type="submit" class="ghost">Skip</button>
+			</form>
+			<form method="post" action="/host/end-party" onsubmit="return confirm('End the party and clear the queue?')">
+				<button type="submit" class="danger">End party</button>
+			</form>
+		</section>
 		if d.Current != nil {
 			<section class="card">
 				<p class="eyebrow">Playing</p>

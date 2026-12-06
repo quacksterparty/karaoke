@@ -4,6 +4,7 @@
 // lyric line. All lyric text enters through textContent.
 
 import { activeIndex, blocks, followPosition, gapRing, manualSlice, wordStates, wordUnits } from "./lyrics.js";
+import { subscribe } from "./events.js";
 
 const root = document.getElementById("stage");
 const stateURL = root.dataset.stateUrl;
@@ -113,6 +114,12 @@ async function poll() {
     inflight = false;
     pollTimer = setTimeout(poll, delay);
   }
+}
+
+// wake refreshes now instead of waiting for the next poll.
+function wake() {
+  clearTimeout(pollTimer);
+  poll();
 }
 
 function apply(state) {
@@ -642,10 +649,7 @@ function rgbToHSL([r, g, b]) {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
-    clearTimeout(pollTimer);
-    poll();
-  }
+  if (document.visibilityState === "visible") wake();
 });
 window.addEventListener("resize", () => {
   if (mode === "track" && !dragging) layout(shownIndex);
@@ -656,3 +660,7 @@ ui = shell();
 ui.footer.hidden = true;
 setInterval(tick, 100);
 poll();
+
+// Push only says the revision moved; the poll stays the state source because it
+// carries the playback position, and it is the fallback when the stream fails.
+subscribe("stage", -1, wake);

@@ -66,7 +66,9 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.partyOrNil(r.Context())
 	if p == nil {
-		s.writeJSON(w, stageState{State: party.StateIdle, Output: s.outputName()})
+		// The counter survives the party row: a stage that was showing the last
+		// song still has an older revision and drops back to idle.
+		s.writeJSON(w, stageState{Revision: s.store.Revision(r.Context()), State: party.StateIdle, Output: s.outputName()})
 		return
 	}
 	queue, err := s.store.Queue(r.Context(), p.ID)

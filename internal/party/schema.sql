@@ -62,3 +62,14 @@ CREATE TABLE IF NOT EXISTS setting (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- One revision counter survives party deletion, so "the party is gone" is a
+-- newer revision than its last one and every open stream drops the old view.
+CREATE TABLE IF NOT EXISTS revision (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  value INTEGER NOT NULL DEFAULT 0
+);
+
+-- A fresh database starts at 0; an upgraded one keeps its highest party
+-- revision so a client never sees a number it already had.
+INSERT OR IGNORE INTO revision (id, value) SELECT 1, COALESCE(MAX(revision), 0) FROM party;

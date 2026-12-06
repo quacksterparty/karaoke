@@ -50,20 +50,20 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 CC=clang go test -race ./...   # -race needs cgo; no gcc here
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build ./cmd/quackster
-node --test internal/web/static/lyrics.test.js
+node --test internal/web/static/lyrics.test.js internal/web/static/events.test.js
 ```
 
 ## Layout
 
-| Path | Contents |
-| --- | --- |
-| `cmd/quackster/` | Entry point, config from env |
-| `internal/party/` | SQLite store, queue invariants, playback engine, fake player |
-| `internal/catalog/` | `Catalog` interface plus the deterministic fake |
-| `internal/web/` | HTTP handlers, templ pages, bundled HTMX/CSS |
-| `internal/lyrics/` | dux-go lookup, normalised payloads, worker pool, fixture |
-| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage.js` |
-| `cmd/maspike/` | Milestone 0 spike against one Music Assistant server |
+| Path                   | Contents                                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `cmd/quackster/`       | Entry point, config from env                                                                                    |
+| `internal/party/`      | SQLite store, queue invariants, playback engine, fake player                                                    |
+| `internal/catalog/`    | `Catalog` interface plus the deterministic fake                                                                 |
+| `internal/web/`        | HTTP handlers, templ pages, bundled HTMX/CSS                                                                    |
+| `internal/lyrics/`     | dux-go lookup, normalised payloads, worker pool, fixture                                                        |
+| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage.js`, `events.js` (push, tested), `live.js` |
+| `cmd/maspike/`         | Milestone 0 spike against one Music Assistant server                                                            |
 
 Generated `*_templ.go` files are committed so a plain `go build` needs no templ.
 
@@ -82,16 +82,61 @@ never commit it.
 
 ## Configuration
 
-| Variable | Meaning |
-| --- | --- |
-| `PUBLIC_URL` | Canonical origin for invite links, QR codes and Origin checks. Must be https unless loopback. |
-| `LISTEN_ADDR` | Listen address, default `:8080`. |
-| `DATA_DIR` | SQLite database and (later) the lyrics cache. Default `./data`. |
-| `HOST_SECRET` | Required. Verified at `/host/login`; host sessions are separate from guest cookies. |
-| `MA_URL` | Music Assistant base URL, e.g. `https://music.peeraten.net`. |
-| `MA_TOKEN` | Long-lived MA token, server-side only. Never sent to a browser. |
+| Variable       | Meaning                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `PUBLIC_URL`   | Canonical origin for invite links, QR codes and Origin checks. Must be https unless loopback.                                  |
+| `LISTEN_ADDR`  | Listen address, default `:8080`.                                                                                               |
+| `DATA_DIR`     | SQLite database and (later) the lyrics cache. Default `./data`.                                                                |
+| `HOST_SECRET`  | Required. Verified at `/host/login`; host sessions are separate from guest cookies.                                            |
+| `MA_URL`       | Music Assistant base URL, e.g. `https://music.peeraten.net`.                                                                   |
+| `MA_TOKEN`     | Long-lived MA token, server-side only. Never sent to a browser.                                                                |
 | `MA_PLAYER_ID` | The one fixed, non-grouped player. Startup fails if it is missing, unavailable, grouped, or if no TIDAL provider is available. |
-| `MA_QUEUE_ID` | Optional; defaults to the player id. |
+| `MA_QUEUE_ID`  | Optional; defaults to the player id.                                                                                           |
+
+## Party machine
+
+**HTTPS and the phones.** `PUBLIC_URL` is not advisory: it builds the invite link
+and QR, and every unsafe request's `Origin` must equal it exactly (scheme, host,
+port). Off loopback the scheme must be `https`, because session cookies are
+`Secure` — a phone on the `http://` URL joins nothing.
+
+1. Give the laptop a name phones can resolve (LAN DNS record or a `*.lan` zone;
+   phones cannot read `/etc/hosts`).
+2. Terminate TLS in front of `LISTEN_ADDR` (Caddy, nginx) with a certificate the
+   phones trust — e.g. a `mkcert` CA installed on each phone once.
+3. Set `PUBLIC_URL=https://that-name` and test the QR from a phone before the
+   party, not during it.
+
+The `/events` stream sends `X-Accel-Buffering: no`; if the proxy is not nginx,
+confirm it does not buffer that response, or push degrades to the 12 s poll.
+
+**Music Assistant player.** The fixed `MA_PLAYER_ID` is validated at startup
+(must exist, be non-grouped, and have TIDAL). The sendspin web player is a
+browser tab: it must stay open and awake for the whole party, takes ~8 s to
+reach `playing`, and reports a paused queue as `state=idle`. If the tab sleeps or
+closes, the app shows the target as unavailable rather than a natural end; wake
+the tab and press Play.
+
+**Tokens.** `MA_TOKEN` (and, if ever added, any provider secret) lives outside
+the repo, e.g. `~/.config/quackster/ma.env` with mode `600`, sourced by the run
+shell. It is never logged and never reaches a browser.
+
+**Backups.** Everything that matters is under `DATA_DIR`:
+
+| Path           | Contents                                                     |
+| -------------- | ------------------------------------------------------------ |
+| `quackster.db` | party, guests, sessions, queue, lyrics text                  |
+| `lyrics/`      | dux-go lookup cache — disposable, rebuilt on the next lookup |
+
+The database runs in WAL mode, so copy it with the app stopped (a clean stop
+checkpoints the log), or use `sqlite3 quackster.db ".backup out.db"` while it
+runs. Do not copy `quackster.db` alone from a running server; the newest writes
+are in `-wal`.
+
+**After a restart.** The same invite, QR, cookies, boost state and queue order
+survive; the current request comes back paused with a fresh play ID, so nothing
+starts playing on its own — the host presses Play. A leftover track in MA is
+paused only if it is exactly our track; other sources are left alone.
 
 ## Behaviour worth knowing
 
@@ -103,7 +148,9 @@ never commit it.
   enqueue order. One boost per guest per party, never refunded, never on the
   playing song. Three waiting requests per guest, no duplicate active song.
 - **Playback:** one attempt at a time, identified by a play ID. Natural end and
-  Skip each advance once; the loser of a race is discarded, not applied.
+  Skip each advance once; the loser of a race is discarded, not applied. A skip carries
+  the attempt the host was shown, so a tap that races the natural end cannot consume
+  the next song.
 - **Restart:** the current request survives, its attempt is invalidated, and the
   party comes back paused. A leftover track that was still playing in MA is
   paused only if it is exactly our track; unrelated sources are left alone.
@@ -139,6 +186,19 @@ never commit it.
   the placement is saved (`qr_x`, `qr_y`, `qr_size`).
 - **Now playing cards** on the guest room and host pages show the track's cover
   beside the title; search results show the catalogue cover too.
+- **Requesting and boosting confirm themselves:** a successful add or boost answers with
+  a line in the room's flash area ("Added Sweet Caroline to the queue.", accent colour,
+  `role="status"`) and refreshes the queue in the same swap. Rejections use the same
+  place with `role="alert"`; there is no other toast or popup.
+- **Push instead of fast polling:** `GET /events?kind=stage|host|room&since=<revision>`
+  is an SSE stream authorised by the same cookies as the pages. Every mutation bumps one
+  revision counter (it survives the party row, so ending a party is a newer revision) and
+  one in-memory hub wakes the open streams. Events carry only `{kind, revision, play_id}`;
+  the page re-fetches `#host-live`, `/room/now`, `/room/queue` or `/stage/state` when the
+  revision is newer, so there is no replay buffer and a duplicate redraws nothing. The
+  stage still polls (2 s idle, 500 ms playing) because that poll carries the playback
+  position; host and room keep a 12 s slow poll as the resync and as the fallback if
+  `EventSource` cannot connect.
 - **Search results** show the cover from the catalogue, alongside title, artist
   and duration.
 - **Fake player:** plays silence and ends after the track's real duration so the

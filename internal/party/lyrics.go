@@ -14,7 +14,12 @@ var (
 // AttachLyrics stores a finished lookup, unless the entry is gone, the party
 // ended, or the requester pasted lyrics first. Returns whether it was stored.
 func (s *Store) AttachLyrics(ctx context.Context, partyID, entryID int64, status, payload, credit string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		UPDATE entry
 		SET lyric_status = ?, lyric_json = ?, lyric_credit = ?, lyric_rev = lyric_rev + 1
 		WHERE id = ? AND party_id = ? AND lyric_text = ''
@@ -24,7 +29,19 @@ func (s *Store) AttachLyrics(ctx context.Context, partyID, entryID int64, status
 		return false, err
 	}
 	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	// The revision bump is what wakes the open streams; lyrics are re-fetched
+	// by the client when it sees it.
+	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	s.publish(ctx)
+	return true, nil
 }
 
 // PasteLyrics replaces any provider result with the requester's own text.
@@ -48,12 +65,19 @@ func (s *Store) PasteLyrics(ctx context.Context, partyID, entryID int64, text st
 		return sql.ErrNoRows
 	}
 	// A fresh cursor, still scoped to this attempt.
+	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET lyric_line = 0, cursor_rev = cursor_rev + 1, revision = revision + 1 WHERE id = ?`,
+		`UPDATE party SET lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ?`,
 		partyID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.publish(ctx)
+	return nil
 }
 
 // MoveLyricLine advances the manual line cursor for the given attempt. Only the
@@ -99,14 +123,18 @@ func (s *Store) MoveLyricLine(ctx context.Context, partyID, playID int64, delta,
 	if next > count-1 {
 		next = count - 1
 	}
+	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		return 0, 0, err
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET lyric_line = ?, cursor_rev = cursor_rev + 1, revision = revision + 1 WHERE id = ?`,
+		`UPDATE party SET lyric_line = ?, cursor_rev = cursor_rev + 1 WHERE id = ?`,
 		next, partyID); err != nil {
 		return 0, 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
 	}
+	s.publish(ctx)
 	return next, cursorRev + 1, nil
 }
 

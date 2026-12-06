@@ -62,7 +62,12 @@ func (s *Store) Request(ctx context.Context, partyID, guestID int64, t catalog.T
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.entryByID(ctx, id)
+	e, err := s.entryByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.publish(ctx)
+	return e, nil
 }
 
 func (s *Store) entryByID(ctx context.Context, id int64) (*Entry, error) {
@@ -114,7 +119,11 @@ func (s *Store) Boost(ctx context.Context, partyID, guestID, entryID int64) erro
 	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.publish(ctx)
+	return nil
 }
 
 // Remove drops a waiting request. Hosts may remove anyone's; guests only their own.
@@ -138,7 +147,11 @@ func (s *Store) Remove(ctx context.Context, partyID, entryID, guestID int64, hos
 	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.publish(ctx)
+	return nil
 }
 
 // Queue lists the current entry first, then waiting entries in play order.
@@ -202,9 +215,12 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		ORDER BY (e.boost_seq IS NULL), e.boost_seq, e.id
 		LIMIT 1`, partyID))
 	if errors.Is(err, sql.ErrNoRows) {
+		if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+			return nil, nil, err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE party SET state = 'idle', current_entry = NULL, active_play = active_play + 1,
-			 lyric_line = 0, cursor_rev = cursor_rev + 1, revision = revision + 1 WHERE id = ?`,
+			 lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ?`,
 			partyID); err != nil {
 			return nil, nil, err
 		}
@@ -216,6 +232,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		if err := tx.Commit(); err != nil {
 			return nil, nil, err
 		}
+		s.publish(ctx)
 		return p, nil, nil
 	}
 	if err != nil {
@@ -229,9 +246,12 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		`UPDATE entry SET state = 'current' WHERE id = ?`, next.ID); err != nil {
 		return nil, nil, err
 	}
+	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		return nil, nil, err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE party SET state = ?, current_entry = ?, active_play = active_play + 1,
-		 lyric_line = 0, cursor_rev = cursor_rev + 1, revision = revision + 1 WHERE id = ?`,
+		 lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ?`,
 		state, next.ID, partyID); err != nil {
 		return nil, nil, err
 	}
@@ -244,6 +264,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
+	s.publish(ctx)
 	return p, next, nil
 }
 
@@ -254,8 +275,11 @@ func (s *Store) SetState(ctx context.Context, partyID int64, state string) (*Par
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET state = ?, revision = revision + 1 WHERE id = ?`, state, partyID); err != nil {
+		`UPDATE party SET state = ? WHERE id = ?`, state, partyID); err != nil {
 		return nil, err
 	}
 	p, err := scanParty(tx.QueryRowContext(ctx,
@@ -263,7 +287,11 @@ func (s *Store) SetState(ctx context.Context, partyID int64, state string) (*Par
 	if err != nil {
 		return nil, err
 	}
-	return p, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.publish(ctx)
+	return p, nil
 }
 
 // NewAttempt invalidates the current attempt so the request replays from the
@@ -274,9 +302,12 @@ func (s *Store) NewAttempt(ctx context.Context, partyID int64) (*Party, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET active_play = active_play + 1, lyric_line = 0, cursor_rev = cursor_rev + 1,
-		 revision = revision + 1 WHERE id = ?`, partyID); err != nil {
+		`UPDATE party SET active_play = active_play + 1, lyric_line = 0, cursor_rev = cursor_rev + 1
+		 WHERE id = ?`, partyID); err != nil {
 		return nil, err
 	}
 	p, err := scanParty(tx.QueryRowContext(ctx,
@@ -284,5 +315,9 @@ func (s *Store) NewAttempt(ctx context.Context, partyID int64) (*Party, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.publish(ctx)
+	return p, nil
 }

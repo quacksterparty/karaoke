@@ -70,6 +70,14 @@ h2 {
 	color: var(--danger);
 }
 
+.ok {
+	margin: 0 0 0.75rem;
+	padding: 0.6rem 0.8rem;
+	border-radius: 10px;
+	background: rgba(255, 171, 128, 0.14);
+	color: var(--accent);
+}
+
 .sheet {
 	max-width: 34rem;
 	margin: 0 auto;

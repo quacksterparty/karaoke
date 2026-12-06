@@ -121,12 +121,18 @@ func (e *Engine) Pause(ctx context.Context, partyID int64) error {
 	return err
 }
 
-// Skip closes the current attempt. While paused it prepares the next entry
-// without starting it.
-func (e *Engine) Skip(ctx context.Context, partyID int64) error {
+// Skip closes the current attempt. expectPlay names the attempt the caller was
+// looking at: if a natural end already advanced past it, the skip is stale and
+// does nothing, or a tap at the song change would consume the next song. Zero
+// means "whatever is current". While paused it prepares the next entry without
+// starting it.
+func (e *Engine) Skip(ctx context.Context, partyID, expectPlay int64) error {
 	p, err := e.store.Party(ctx)
 	if err != nil {
 		return err
+	}
+	if expectPlay != 0 && p.ActivePlay != expectPlay {
+		return ErrStale
 	}
 	if !p.CurrentEntry.Valid {
 		return ErrNotRunning
