@@ -85,9 +85,12 @@ function shell() {
   const measure = el("span", "measure-active");
   viewport.append(measure);
   const qr = createQR();
+  const logo = el("img", "stage-logo");
+  logo.src = "/static/duck.svg";
+  logo.alt = "";
 
-  root.append(art, scrim, body, footer, qr.box);
-  return { art, body, viewport, track, measure, footer, cover, meta, nextRow, nextCover, qr, progress, time };
+  root.append(art, scrim, body, footer, logo, qr.box);
+  return { art, body, viewport, track, measure, footer, cover, meta, nextRow, nextCover, qr, progress, time, logo };
 }
 
 function position() {
@@ -157,9 +160,16 @@ function renderIdle(state) {
   view.shownIndex = -2;
   view.trackKey = "";
   view.ui.footer.hidden = true;
+  view.ui.logo.hidden = true;
   const idle = state.idle || {};
   const box = el("div", "idle");
-  box.append(el("h1", "brand", "Quackster"));
+  const brand = el("h1", "brand");
+  const duck = el("img", "brand-duck");
+  duck.src = "/static/duck.svg";
+  duck.alt = "";
+  brand.append(duck, "Quackster ", el("span", "brand-suffix", "Karaoke"));
+  box.append(brand);
+  // The idle brand already carries the duck; the corner mark stays for the song.
   if (idle.qr) {
     const img = el("img", "qr");
     img.src = idle.qr;
@@ -207,6 +217,7 @@ function renderTrack(state) {
     view.currentY = null;
     view.ui = shell();
     view.ui.footer.hidden = false;
+    view.ui.logo.hidden = false;
   }
   view.ui.art.style.backgroundImage = state.track.cover_url ? `url("${cssURL(state.track.cover_url)}")` : "";
   if (state.track.cover_url) accentFrom(state.track.cover_url);

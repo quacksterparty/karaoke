@@ -16,6 +16,7 @@ templ page(title string) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>{ title }</title>
+			<link rel="icon" href={ "/static/duck.svg?v=" + assetVersion }/>
 			<link rel="stylesheet" href={ "/static/app.css?v=" + assetVersion }/>
 			<!-- htmx skips 4xx by default; the 400/409 flashes are the only
 			     place a rejected request explains itself, so swap those. -->
@@ -30,10 +31,46 @@ templ page(title string) {
 	</html>
 }
 
+// brand is the product name in every header: the duck logo, the wordmark and
+// the karaoke suffix.
+templ brand() {
+	<h1 class="brand">
+		<img class="brand-duck" src={ "/static/duck.svg?v=" + assetVersion } alt=""/>
+		<span>Quackster <span class="brand-suffix">Karaoke</span></span>
+	</h1>
+}
+
+// icon is one inline SVG from a tiny card set. currentColor keeps it on theme.
+templ icon(name string) {
+	<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+		stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+		switch name {
+			case "search":
+				<circle cx="11" cy="11" r="7"/>
+				<path d="m20 20-3.5-3.5"/>
+			case "list":
+				<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>
+			case "music":
+				<path d="M9 18V5l12-2v13"/>
+				<circle cx="6" cy="18" r="3"/>
+				<circle cx="18" cy="16" r="3"/>
+			case "speaker":
+				<path d="M11 5 6 9H2v6h4l5 4z"/>
+				<path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+				<path d="M19 5a10 10 0 0 1 0 14"/>
+			case "qr":
+				<rect x="3" y="3" width="7" height="7" rx="1"/>
+				<rect x="14" y="3" width="7" height="7" rx="1"/>
+				<rect x="3" y="14" width="7" height="7" rx="1"/>
+				<path d="M14 14h3v3M21 14v3M18 21h3"/>
+		}
+	</svg>
+}
+
 templ joinPage(d joinData) {
-	@page("Join the party") {
+	@page("Quackster Karaoke") {
 		<main class="sheet narrow">
-			<h1>Quackster</h1>
+			@brand()
 			<p class="muted">Pick the name the room will see next to your songs.</p>
 			if d.Err != "" {
 				<p class="error" role="alert">{ d.Err }</p>
@@ -57,11 +94,11 @@ templ notice(d noticeData) {
 }
 
 templ roomPage(d roomData) {
-	@page("Quackster") {
+	@page("Quackster Karaoke") {
 		<script type="module" src={ "/static/room.js?v=" + assetVersion }></script>
 		<main class="sheet" data-events-kind="room" data-events-since={ strconv.FormatInt(d.Party.Revision, 10) }>
 			<header class="bar">
-				<h1>Quackster</h1>
+				@brand()
 				<span class="pill">{ d.Player }</span>
 				if d.Spent {
 					<span class="pill muted">boost used</span>
@@ -71,13 +108,13 @@ templ roomPage(d roomData) {
 				@nowPlaying(d.Now)
 			</div>
 			<section class="card">
-				<label class="eyebrow" for="q">Find a song</label>
+				<label class="eyebrow" for="q">@icon("search") Find a song</label>
 				<input id="q" type="search" name="q" placeholder="Title or artist" autocomplete="off"
 					hx-get="/room/search" hx-trigger="input changed delay:350ms" hx-target="#results" hx-swap="innerHTML"/>
 				<div id="results"></div>
 			</section>
 			<section class="card">
-				<p class="eyebrow">Queue</p>
+				<p class="eyebrow">@icon("list") Queue</p>
 				<div id="queue" hx-get="/room/queue" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
 					@queueList(queueData{Queue: d.Queue, Me: d.Me, Spent: d.Spent})
 				</div>
@@ -149,9 +186,9 @@ templ queueList(d queueData) {
 }
 
 templ hostLogin(d hostLoginData) {
-	@page("Quackster host") {
+	@page("Quackster Karaoke host") {
 		<main class="sheet narrow">
-			<h1>Host</h1>
+			@brand()
 			if d.Err != "" {
 				<p class="error" role="alert">{ d.Err }</p>
 			}
@@ -180,14 +217,15 @@ templ outputChoices(current string, opts []OutputOption) {
 }
 
 templ hostHome(d hostHomeData) {
-	@page("Quackster host") {
+	@page("Quackster Karaoke host") {
 		<main class="sheet narrow">
-			<h1>No party yet</h1>
+			@brand()
+			<h2>No party yet</h2>
 			if d.Err != "" {
 				<p class="error" role="alert">{ d.Err }</p>
 			}
 			<section class="card">
-				<p class="eyebrow">Room output</p>
+				<p class="eyebrow">@icon("speaker") Room output</p>
 				<p class="muted small">Playing on: { d.Output }</p>
 				if len(d.Outputs) > 0 {
 					<p class="muted small">Pick the fixed player. Playback never moves to another output while a song is current.</p>
@@ -203,10 +241,11 @@ templ hostHome(d hostHomeData) {
 }
 
 templ hostDashboard(d hostDashData) {
-	@page("Quackster host") {
+	@page("Quackster Karaoke host") {
 		<main class="sheet" data-events-kind="host" data-events-since={ strconv.FormatInt(d.Party.Revision, 10) }>
 			<header class="bar">
-				<h1>Host</h1>
+				@brand()
+				<span class="pill">Host</span>
 			</header>
 			if d.Err != "" {
 				<p class="error" role="alert">{ d.Err }</p>
@@ -216,13 +255,13 @@ templ hostDashboard(d hostDashData) {
 				@hostLive(hostLiveData{Party: d.Party, Queue: d.Queue, Now: d.Now})
 			</div>
 			<section class="card">
-				<p class="eyebrow">Invite</p>
+				<p class="eyebrow">@icon("qr") Invite</p>
 				<p><a href={ d.JoinURL }>{ d.JoinURL }</a></p>
 				<img class="qr" src={ templpkg.SafeURL(d.QR) } alt="Invite QR code" width="220" height="220"/>
 				<p class="muted">Open <a href="/stage">the stage</a> on the room display.</p>
 			</section>
 			<section class="card">
-				<p class="eyebrow">Room output</p>
+				<p class="eyebrow">@icon("speaker") Room output</p>
 				<p class="muted small">Playing on: { d.Output }</p>
 				if len(d.Outputs) > 0 {
 					<p class="muted small">This party has not started playing yet, so the output can still change.</p>
@@ -251,7 +290,7 @@ templ hostLive(d hostLiveData) {
 		</section>
 		if d.Now.Current != nil {
 			<section class="card">
-				<p class="eyebrow">Playing</p>
+				<p class="eyebrow">@icon("music") Playing</p>
 				<div class="now-head">
 					if d.Now.Current.CoverURL != "" {
 						<img class="now-cover" src={ templpkg.SafeURL(d.Now.Current.CoverURL) } alt="" width="56" height="56" loading="lazy"/>
@@ -280,7 +319,7 @@ templ hostLive(d hostLiveData) {
 			</section>
 		}
 		<section class="card">
-			<p class="eyebrow">Queue</p>
+			<p class="eyebrow">@icon("list") Queue</p>
 			@hostQueue(d.Queue)
 		</section>
 	}
@@ -321,7 +360,8 @@ templ stage() {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<title>Quackster</title>
+			<title>Quackster Karaoke</title>
+			<link rel="icon" href={ "/static/duck.svg?v=" + assetVersion }/>
 			<link rel="stylesheet" href={ "/static/app.css?v=" + assetVersion }/>
 			<script type="module" src={ "/static/stage.js?v=" + assetVersion }></script>
 		</head>
@@ -341,7 +381,7 @@ templ nowPlaying(d nowData) {
 	} else {
 		<section class="card now">
 			<div class="now-top">
-				<p class="eyebrow">Now playing</p>
+				<p class="eyebrow">@icon("music") Now playing</p>
 				if len(d.Timed) > 0 || len(d.Lines) > 0 {
 					<!-- Per-device on purpose: whoever wants to read along shows
 					     the lyrics, everyone else keeps the card small. -->

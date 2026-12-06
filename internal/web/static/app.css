@@ -1,12 +1,15 @@
 :root {
 	color-scheme: dark;
-	--bg: #120f12;
-	--surface: #1e1a1d;
-	--surface-2: #2a2427;
-	--text: #f6f1ee;
-	--muted: #b9aeb2;
-	--accent: #ffab80;
-	--danger: #ff8a7a;
+	/* The Quackster quiz's modern-dark palette: indigo on slate, one shared
+	   accent so both apps look like the same product. */
+	--bg: #0f172a;
+	--surface: #1e293b;
+	--surface-2: #334155;
+	--border: #334155;
+	--text: #e2e8f0;
+	--muted: #94a3b8;
+	--accent: #818cf8;
+	--danger: #f87171;
 	--radius: 16px;
 }
 
@@ -55,6 +58,9 @@ h2 {
 }
 
 .eyebrow {
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
 	margin: 0 0 0.5rem;
 	text-transform: uppercase;
 	letter-spacing: 0.12em;
@@ -62,11 +68,18 @@ h2 {
 	color: var(--muted);
 }
 
+/* Card icons: one em tall, so they follow the label they sit with. */
+.icon {
+	width: 1.35em;
+	height: 1.35em;
+	flex: 0 0 auto;
+}
+
 .error {
 	margin: 0 0 0.75rem;
 	padding: 0.6rem 0.8rem;
 	border-radius: 10px;
-	background: rgba(255, 138, 122, 0.12);
+	background: color-mix(in srgb, var(--danger) 16%, transparent);
 	color: var(--danger);
 }
 
@@ -74,7 +87,7 @@ h2 {
 	margin: 0 0 0.75rem;
 	padding: 0.6rem 0.8rem;
 	border-radius: 10px;
-	background: rgba(255, 171, 128, 0.14);
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
 	color: var(--accent);
 }
 
@@ -129,7 +142,7 @@ input {
 	font: inherit;
 	color: var(--text);
 	background: var(--surface-2);
-	border: 1px solid #3a3235;
+	border: 1px solid var(--border);
 	border-radius: 12px;
 }
 
@@ -148,14 +161,14 @@ button {
 	border: 0;
 	border-radius: 12px;
 	background: var(--accent);
-	color: #24160f;
+	color: var(--bg);
 	cursor: pointer;
 }
 
 button.ghost {
 	background: transparent;
 	color: var(--text);
-	border: 1px solid #3a3235;
+	border: 1px solid var(--border);
 }
 
 button.danger {
@@ -176,7 +189,7 @@ button.small {
 	padding: 0.2rem 0.6rem;
 	border-radius: 999px;
 	font-size: 0.75rem;
-	background: rgba(255, 171, 128, 0.16);
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
 	color: var(--accent);
 	text-transform: capitalize;
 }
@@ -187,7 +200,7 @@ button.small {
 }
 
 .pill.boost {
-	background: rgba(255, 171, 128, 0.22);
+	background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 .results,
@@ -271,7 +284,7 @@ button.small {
 
 .entry.current {
 	outline: 1px solid var(--accent);
-	background: rgba(255, 171, 128, 0.1);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .entry form {
@@ -361,7 +374,12 @@ button.small {
 /* Stage */
 
 .stage {
-	background: radial-gradient(120% 120% at 50% 0%, #3a2620 0%, var(--bg) 70%);
+	/* The glow takes the cover accent, so the backdrop belongs to the song. */
+	background: radial-gradient(
+		120% 120% at 50% 0%,
+		color-mix(in srgb, var(--accent) 30%, var(--bg)) 0%,
+		var(--bg) 70%
+	);
 	overflow: hidden;
 	height: 100vh;
 }
@@ -395,6 +413,19 @@ button.small {
 		rgba(9, 7, 8, 0.68) 55%,
 		rgba(9, 7, 8, 0.94) 100%
 	);
+}
+
+/* The duck holds the free top-right corner: clear of the lyrics, the footer
+   and the invite QR, which starts top-left and is moved by the host. */
+.stage-logo {
+	position: absolute;
+	top: 2.4vh;
+	right: 2.4vw;
+	width: clamp(2rem, 4.5vh, 3.5rem);
+	height: auto;
+	opacity: 0.5;
+	pointer-events: none;
+	z-index: 2;
 }
 
 .stage-body {
@@ -522,7 +553,7 @@ button.small {
 	position: absolute;
 	inset: 9%;
 	border-radius: 50%;
-	background: rgba(14, 10, 12, 0.94);
+	background: rgba(15, 23, 42, 0.94);
 }
 
 .ring-count {
@@ -682,8 +713,26 @@ button.small {
 }
 
 .brand {
+	display: flex;
+	align-items: center;
+	gap: 0.45em;
+}
+
+/* The idle stage is the one place the brand is the whole screen. */
+.idle .brand {
 	font-size: clamp(2rem, 5vw, 4rem);
 	letter-spacing: -0.02em;
+}
+
+.brand-duck {
+	width: 1em;
+	height: 1em;
+	flex: 0 0 auto;
+}
+
+.brand-suffix {
+	color: var(--muted);
+	font-weight: 600;
 }
 
 .idle .qr {
