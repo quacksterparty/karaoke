@@ -17,6 +17,7 @@ pkgs.mkShell {
     just
     git
     treefmt
+    air
   ];
 
   # modernc.org/sqlite is pure Go and this toolchain has no gcc.

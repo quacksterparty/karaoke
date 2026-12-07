@@ -42,6 +42,11 @@ CGO_ENABLED=0 go run ./cmd/quackster
 Without `MA_URL` and `MA_TOKEN` Quackster starts on the deterministic fake
 player, which is useful for UI work and tests.
 
+`just dev` is the development path: it rebuilds on Go and templ edits, sources
+`~/.config/quackster/ma.env`, sets `MA_URL` to `https://music.peeraten.net` and
+defaults `HOST_SECRET` to `dev` (loopback only). Nothing in the repo reads that
+file — it is sourced into the server's environment and never printed.
+
 1. Open `/host`, sign in with `HOST_SECRET`. Before any party exists, **Room
    output** lists the usable players; press **Use** to bind one (needs a party
    to be ended first to change it later).

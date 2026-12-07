@@ -41,6 +41,22 @@ build:
 vuln:
     go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+# Music Assistant credentials stay outside the repo. Nothing here reads or
+# prints this file; it is only sourced into the dev server's environment.
+ma_env := env("HOME", ".") / ".config" / "quackster" / "ma.env"
+
+# Live reload: rebuilds on Go and templ edits. HOST_SECRET defaults to "dev",
+# which is only safe because this listens on loopback.
+dev:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -a
+    if [[ -f "{{ma_env}}" ]]; then . "{{ma_env}}"; fi
+    set +a
+    MA_URL="${MA_URL:-https://music.peeraten.net}" \
+    HOST_SECRET="${HOST_SECRET:-dev}" \
+    air
+
 # Regenerate, then fail when the committed output moved.
 gen-check: gen
     #!/usr/bin/env bash
