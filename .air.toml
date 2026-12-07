@@ -6,10 +6,10 @@ tmp_dir = "tmp"
 # would fail here.
 cmd = "go build -o ./tmp/quackster ./cmd/quackster"
 entrypoint = ["./tmp/quackster"]
-include_ext = ["go", "templ"]
+include_ext = ["go", "templ", "css", "js"]
 # data/ holds the SQLite database and its WAL files, which change on every
 # request; watching it would rebuild in a loop.
-exclude_dir = ["tmp", "data", "internal/web/static"]
+exclude_dir = ["tmp", "data"]
 # Editing a .templ file must re-render it before the Go build picks it up.
 pre_cmd = ["templ generate ./..."]
 delay = 300
