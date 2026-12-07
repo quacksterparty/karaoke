@@ -242,6 +242,37 @@ func TestSearchMapsTrustedTracksOnly(t *testing.T) {
 	}
 }
 
+func TestAdoptReattachesToTheItemAPreviousRunStarted(t *testing.T) {
+	t.Parallel()
+	f := newFakeMA()
+	c := open(t, f)
+	tg := newTarget(t, c)
+	a := party.Attempt{PartyID: 1, PlayID: 7, TrackID: "tidal--x://track/1", Duration: 200 * time.Second}
+	if err := tg.Play(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	f.set("playing", 12, false)
+
+	// The process died; MA kept playing. A fresh target knows nothing until it
+	// is handed the queue item the old one captured.
+	restarted := newTarget(t, c)
+	if _, ok := restarted.Snapshot(t.Context(), a); ok {
+		t.Fatal("a fresh target must not be on the old attempt")
+	}
+	snap, ok := restarted.Adopt(t.Context(), a, tg.ItemID(a))
+	if !ok || !snap.Playing {
+		t.Fatalf("adopt = %+v, ok=%v", snap, ok)
+	}
+	if snap.Position != 12*time.Second {
+		t.Fatalf("position = %v, want the player's 12s", snap.Position)
+	}
+
+	// A record MA no longer has must be refused, not followed.
+	if _, ok := newTarget(t, c).Adopt(t.Context(), a, "queue-item-that-is-gone"); ok {
+		t.Fatal("an unknown queue item must not be adopted")
+	}
+}
+
 func TestTargetPredictsEndAndUsesEndedAsConfirmation(t *testing.T) {
 	t.Parallel()
 	f := newFakeMA()

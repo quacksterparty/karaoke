@@ -271,6 +271,22 @@ func (s *Store) Revision(ctx context.Context) int64 {
 	return v
 }
 
+// SavePlayTarget records the player's queue item for an attempt. It is the one
+// correlation that survives a restart, so the stage keeps following a song the
+// player never stopped playing.
+func (s *Store) SavePlayTarget(ctx context.Context, playID int64, itemID string) error {
+	return s.q.SavePlayTarget(ctx, partydb.SavePlayTargetParams{PlayID: playID, ItemID: itemID})
+}
+
+// PlayTarget is the attempt the last run started and the queue item behind it.
+func (s *Store) PlayTarget(ctx context.Context) (playID int64, itemID string, ok bool) {
+	row, err := s.q.PlayTarget(ctx)
+	if err != nil {
+		return 0, "", false
+	}
+	return row.PlayID, row.ItemID, true
+}
+
 // Hub is the one fan-out point for open streams.
 func (s *Store) Hub() *Hub { return s.hub }
 

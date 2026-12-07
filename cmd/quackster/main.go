@@ -47,6 +47,11 @@ func main() {
 		fatal("playback backend", err)
 	}
 	engine := party.NewEngine(store, backend.target)
+	// The player keeps playing across a restart; adopt what it is on so the
+	// stage follows it and the song's end still advances the queue.
+	if err := engine.Restore(ctx); err != nil {
+		slog.Warn("adopt the attempt left playing", "err", err)
+	}
 
 	outputName := func() string {
 		if backend.switcher == nil {

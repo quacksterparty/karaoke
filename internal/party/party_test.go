@@ -318,6 +318,138 @@ func TestRestartRequiresResume(t *testing.T) {
 	}
 }
 
+// A restart invalidates the attempt, but the player (Music Assistant) never
+// stopped playing. The stored queue item is what lets the new process pick the
+// song back up instead of freezing the stage at 0:00 and missing its end.
+func TestRestartReattachesToTheAttemptLeftPlaying(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, gs := joinTests(t, s, "Ada")
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewEngine(s, newFakeTarget(t)).Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// The player keeps playing while this process is gone; the fresh target
+	// stands in for it, still holding the queue item the dead process started.
+	restarted, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	after, err := restarted.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := restarted.CurrentEntry(ctx, after.ID)
+	if err != nil || cur == nil {
+		t.Fatalf("current request lost on restart: %+v %v", cur, err)
+	}
+	player := newFakeTarget(t)
+	engine := NewEngine(restarted, player)
+
+	// Nothing is adopted yet: this is the frozen stage, and a song that ends
+	// without the queue ever noticing.
+	if _, ok := player.Snapshot(ctx, engine.attempt(after, cur)); ok {
+		t.Fatal("a fresh player must not appear to be on the old attempt")
+	}
+
+	if err := engine.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := player.Snapshot(ctx, engine.attempt(after, cur))
+	if !ok || !snap.Playing {
+		t.Fatalf("after restart snapshot = %+v, ok=%v", snap, ok)
+	}
+	again, err := restarted.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.State != StateRunning {
+		t.Fatalf("the room never stopped playing, so the party is running, not %s", again.State)
+	}
+	if again.ActivePlay != after.ActivePlay {
+		t.Fatalf("adopting must not start a new attempt: %d -> %d", after.ActivePlay, again.ActivePlay)
+	}
+}
+
+// A record the player no longer has must not attach the party to the wrong
+// track: without an output, re-attaching adopts nothing and the host resumes.
+func TestRestoreWithoutTheItemKeepsThePartyPaused(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, gs := joinTests(t, s, "Ada")
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewEngine(s, newFakeTarget(t)).Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	restarted, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if err := NewEngine(restarted, NoTarget{}).Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := restarted.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != StatePaused {
+		t.Fatalf("state = %s, want paused so the host decides", after.State)
+	}
+}
+
+// A record from a song the party has already left is ignored.
+func TestRestoreIgnoresAStalePlayTarget(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := testStore(t)
+	p, gs := joinTests(t, s, "Ada")
+	if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(s, newFakeTarget(t))
+	if err := engine.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Party(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePlayTarget(ctx, p.ActivePlay-3, "queue-item-from-three-songs-ago"); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := s.CurrentEntry(ctx, p.ID)
+	if err != nil || cur == nil {
+		t.Fatalf("current request lost: %+v %v", cur, err)
+	}
+	player := newFakeTarget(t)
+	if err := NewEngine(s, player).Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := player.Snapshot(ctx, engine.attempt(p, cur)); ok {
+		t.Fatal("a record older than the current attempt must not be adopted")
+	}
+}
+
 func TestLastSongEndsTheQueue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -445,6 +577,10 @@ func (f *failingTarget) Pause(context.Context, Attempt) error  { return nil }
 func (f *failingTarget) Resume(context.Context, Attempt) error { return f.err }
 func (f *failingTarget) Stop(context.Context) error            { return f.stopErr }
 func (f *failingTarget) Snapshot(context.Context, Attempt) (Snapshot, bool) {
+	return Snapshot{}, false
+}
+func (f *failingTarget) ItemID(Attempt) string { return "" }
+func (f *failingTarget) Adopt(context.Context, Attempt, string) (Snapshot, bool) {
 	return Snapshot{}, false
 }
 func (f *failingTarget) Events() <-chan Event { return f.events }

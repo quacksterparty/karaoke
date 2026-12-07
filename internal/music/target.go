@@ -174,6 +174,32 @@ func (t *Target) Snapshot(ctx context.Context, a party.Attempt) (party.Snapshot,
 	}, true
 }
 
+// ItemID is the MA queue item captured for the attempt, or "" if this target
+// is not on it. The engine persists it for the next run.
+func (t *Target) ItemID(a party.Attempt) string { return t.itemFor(a) }
+
+// Adopt re-attaches to an attempt a restart interrupted and reports what MA
+// says about it. The player kept playing, so this starts and stops nothing; a
+// record that MA no longer has is dropped, leaving the party paused for an
+// explicit Resume instead of following the wrong track.
+func (t *Target) Adopt(ctx context.Context, a party.Attempt, itemID string) (party.Snapshot, bool) {
+	if itemID == "" {
+		return party.Snapshot{}, false
+	}
+	t.mu.Lock()
+	t.cur = &attemptState{attempt: a, itemID: itemID}
+	t.mu.Unlock()
+	snap, ok := t.Snapshot(ctx, a)
+	if !ok {
+		t.mu.Lock()
+		if t.cur != nil && t.cur.attempt.PlayID == a.PlayID {
+			t.cur = nil
+		}
+		t.mu.Unlock()
+	}
+	return snap, ok
+}
+
 // itemFor returns the MA queue item id this target captured for an attempt.
 func (t *Target) itemFor(a party.Attempt) string {
 	t.mu.Lock()

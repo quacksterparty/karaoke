@@ -56,6 +56,12 @@ type Party struct {
 	CreatedAt    string
 }
 
+type PlayTarget struct {
+	ID     int64
+	PlayID int64
+	ItemID string
+}
+
 type Revision struct {
 	ID    int64
 	Value int64

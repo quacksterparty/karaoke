@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS setting (
   value TEXT NOT NULL
 );
 
+-- The queue item that started the current attempt. It is the only correlation
+-- the player keeps for a track it started (MA rewrites item URIs), and it
+-- lives here so a restarted server still recognises what is playing and keeps
+-- following it instead of waiting for the host to press resume.
+CREATE TABLE IF NOT EXISTS play_target (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  play_id INTEGER NOT NULL,
+  item_id TEXT NOT NULL
+);
+
 -- One revision counter survives party deletion, so "the party is gone" is a
 -- newer revision than its last one and every open stream drops the old view.
 CREATE TABLE IF NOT EXISTS revision (

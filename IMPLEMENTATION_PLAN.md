@@ -105,6 +105,13 @@ no-cache`: ES modules import each other by relative path, so a `?v=` query on th
 - **Push is a wake-up, not state**: events carry only kind, revision and play ID, and a
   client re-fetches its fragment. Duplicates and replays are dropped by revision on
   both the stream and the page, so nothing re-renders or restarts an animation.
+- **A restart re-adopts the attempt the player never stopped.** `play_target` keeps the
+  MA queue item behind the current attempt, and boot hands it back to the target
+  (`Engine.Restore`) only when the player still reports that item — a stale record is
+  refused and the party stays paused for the host. The boot-time invalidation in
+  `store.Open` stays: a crash must not look like a playing attempt. Without this, the
+  stage froze at 0:00 after every restart and a song's natural end was never noticed,
+  because `Snapshot` and the end sampler both key off the captured queue item.
 - **Skip names the attempt it was shown for.** The host controls sit inside the pushed
   `#host-live` fragment so the Skip form always carries the current play ID; a skip for
   an attempt that already ended answers "That song already changed" instead of
@@ -257,7 +264,7 @@ own stop call takes that long; the push adds ~0 ms. Tests: `internal/web/events_
 - **Queue:** Two guests add concurrently; deterministic normal and boost order. Concurrent boosts by the same guest spend once. A duplicate song or fourth waiting request fails without modifying order. A boost can't overtake the current song.
 - **Player:** On the real target, play two full tracks in sequence including natural end, and exercise pause, resume, skip, provider failure, stage reload and end party. Simulate `skip` racing `ended`, and a late error from the skipped song; neither consumes another entry. In the MA branch, disconnect the explicit player and confirm the app doesn't try another one.
 - **Lyrics:** Fixture tests for word/line/plain/missing/error, pause/seek/late result, attribution, and malicious paste. Two phones demonstrate valid live control, wrong-guest rejection, and reset on next play. Assess two versions of the same song against catalog duration and preserve version labels in search results.
-- **Recovery:** Stop and start Go with a populated queue and current song. Verify party, QR, identities, boost state and order persist; audio doesn't start from a server request until host action. Test the audio stop/lease behavior of the chosen integration separately from persisted state.
+- **Recovery:** Stop and start Go with a populated queue and current song. Verify party, QR, identities, boost state and order persist; audio doesn't start from a server request until host action. If the player kept playing through the restart, the stage must keep following the song and its natural end must still advance the queue without a host resume; if the player lost the item, the party stays paused. Test the audio stop/lease behavior of the chosen integration separately from persisted state.
 
 ## Primary references checked while planning
 

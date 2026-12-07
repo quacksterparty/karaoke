@@ -40,6 +40,14 @@ type Target interface {
 	Stop(ctx context.Context) error
 	// Snapshot returns ok=false when the target is not on this attempt.
 	Snapshot(ctx context.Context, a Attempt) (Snapshot, bool)
+	// ItemID is the queue item this target started for the attempt, or "" when
+	// it is not on that attempt. The engine persists it so a restart can find
+	// the track again.
+	ItemID(a Attempt) string
+	// Adopt re-attaches to an item Play captured before a restart and reports
+	// what the player sees now. It must not start or stop audio. ok=false means
+	// the player is no longer on that item, so a stale record cannot pretend.
+	Adopt(ctx context.Context, a Attempt, itemID string) (Snapshot, bool)
 	Events() <-chan Event
 }
 
@@ -145,6 +153,35 @@ func (p *FakeTarget) Resume(_ context.Context, a Attempt) error {
 	return nil
 }
 
+// ItemID is a stable marker: the fake has no player queue to name.
+func (p *FakeTarget) ItemID(a Attempt) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cur == nil || p.cur.attempt.PlayID != a.PlayID {
+		return ""
+	}
+	return "fake"
+}
+
+func (p *FakeTarget) Adopt(_ context.Context, a Attempt, itemID string) (Snapshot, bool) {
+	if itemID == "" {
+		return Snapshot{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cur == nil {
+		p.cur = &fakeAttempt{attempt: a, last: time.Now()}
+	}
+	if p.cur.attempt.PlayID != a.PlayID {
+		return Snapshot{}, false
+	}
+	pos := p.cur.elapsed
+	if !p.cur.paused {
+		pos += time.Since(p.cur.last)
+	}
+	return Snapshot{Playing: !p.cur.paused, Position: pos}, true
+}
+
 func (p *FakeTarget) Stop(context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -175,6 +212,12 @@ func (NoTarget) Resume(context.Context, Attempt) error { return ErrNoOutput }
 func (NoTarget) Stop(context.Context) error            { return ErrNoOutput }
 
 func (NoTarget) Snapshot(context.Context, Attempt) (Snapshot, bool) { return Snapshot{}, false }
+
+func (NoTarget) ItemID(Attempt) string { return "" }
+
+func (NoTarget) Adopt(context.Context, Attempt, string) (Snapshot, bool) {
+	return Snapshot{}, false
+}
 
 // Events returns nil: a nil channel is never ready, so the engine waits for
 // either a target swap or shutdown.

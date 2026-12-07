@@ -216,7 +216,8 @@ func (e *Engine) attempt(p *Party, entry *Entry) Attempt {
 }
 
 func (e *Engine) play(ctx context.Context, p *Party, entry *Entry) error {
-	err := e.Target().Play(ctx, e.attempt(p, entry))
+	a := e.attempt(p, entry)
+	err := e.Target().Play(ctx, a)
 	if err != nil {
 		// Keep the request for an explicit Resume retry instead of skipping on.
 		if _, serr := e.store.SetState(ctx, p.ID, StatePaused); serr != nil {
@@ -224,6 +225,66 @@ func (e *Engine) play(ctx context.Context, p *Party, entry *Entry) error {
 		}
 		return err
 	}
+	// Remember which player queue item this attempt became. Audio is already
+	// running, so a write that fails only costs the next restart's recovery.
+	if err := e.store.SavePlayTarget(ctx, a.PlayID, e.Target().ItemID(a)); err != nil {
+		slog.Warn("engine: could not record the play target", "party_id", p.ID, "play_id", a.PlayID, "err", err)
+	}
 	_, err = e.store.SetState(ctx, p.ID, StateRunning)
 	return err
+}
+
+// Restore re-attaches the target to the attempt a restart interrupted, so the
+// stage keeps following the song and its natural end is still noticed. The
+// player never stopped, so this starts nothing: it hands the target back the
+// queue item it started before, and belief about it comes from what the player
+// reports now.
+func (e *Engine) Restore(ctx context.Context) error {
+	p, err := e.store.Party(ctx)
+	if errors.Is(err, ErrNoParty) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !p.CurrentEntry.Valid {
+		return nil
+	}
+	playID, itemID, ok := e.store.PlayTarget(ctx)
+	if !ok || itemID == "" {
+		return nil
+	}
+	// Open invalidates a running attempt by bumping its play ID, so a record
+	// from the previous process is one or two steps behind this one. Anything
+	// older belongs to a song the party has already left.
+	if playID != p.ActivePlay && playID+1 != p.ActivePlay {
+		return nil
+	}
+	cur, err := e.store.CurrentEntry(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return nil
+	}
+	a := e.attempt(p, cur)
+	snap, ok := e.Target().Adopt(ctx, a, itemID)
+	if !ok {
+		// The player is not on it: keep the invalidation and wait for the host.
+		return nil
+	}
+	// The new attempt ID is the one nothing has played under yet, so record the
+	// item against it; the next restart then lines up as well.
+	if err := e.store.SavePlayTarget(ctx, a.PlayID, itemID); err != nil {
+		slog.Warn("engine: could not record the adopted play target", "party_id", p.ID, "err", err)
+	}
+	if snap.Playing {
+		// Audio never stopped, so reporting the room as paused would be a lie.
+		if _, err := e.store.SetState(ctx, p.ID, StateRunning); err != nil {
+			return err
+		}
+	}
+	slog.Info("engine: reattached to the attempt left playing", "party_id", p.ID,
+		"play_id", a.PlayID, "playing", snap.Playing, "position_s", snap.Position.Seconds())
+	return nil
 }
