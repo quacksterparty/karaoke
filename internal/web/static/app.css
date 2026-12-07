@@ -692,11 +692,16 @@ button.lyric-badge.missing:hover {
   font-weight: 800;
   font-size: clamp(1.6rem, 3.6vw, 3.2rem);
   opacity: 1;
-  /* Air around the grown line. Its box stays at the small line height, so this
-     margin is the only thing keeping the neighbours off it, and em keeps it
-     proportional to the grown size the way the old layout did. Keep it out of
-     the transitions: an animated margin would move the slide's aim mid-flight. */
+  /* Air around the grown line. Its box keeps the small line height, so this
+     margin is what keeps the neighbours off it, and em keeps it proportional to
+     the grown size. Keep it out of the transitions: an animated margin would
+     move the slide's aim mid-flight. */
   margin-block: 0.7em;
+  /* A block that carries several written lines must not stack them on top of
+     each other, which is what the base rule's small line height does at this
+     size. A length, not a ratio: the font-size transition must not drag the row
+     height along after the aim has been set. */
+  line-height: calc(clamp(1.6rem, 3.6vw, 3.2rem) * 1.15);
   transition:
     color 320ms ease,
     opacity 320ms ease,
