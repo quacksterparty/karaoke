@@ -14,6 +14,9 @@ development and tests.
 - Go 1.27.3
 - templ 0.3.1118 for regenerating templates:
   `go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...`
+- sqlc 1.31.1 for regenerating the typed query layer:
+  `CGO_ENABLED=0 go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`
+  (config in `sqlc.yaml`, queries in `internal/party/queries/`)
 - No Node runtime in production.
 
 Build with `CGO_ENABLED=0`: the SQLite driver (`modernc.org/sqlite`) is pure Go
@@ -54,6 +57,7 @@ player, which is useful for UI work and tests.
 
 ```sh
 CGO_ENABLED=0 go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...  # after .templ edits
+CGO_ENABLED=0 go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate     # after queries/*.sql or schema.sql edits
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 CC=clang go test -race ./...   # -race needs cgo; no gcc here
 CGO_ENABLED=0 go vet ./...
@@ -68,16 +72,18 @@ The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 
 ## Layout
 
-| Path                   | Contents                                                                                                                                                                                |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cmd/quackster/`       | Entry point, config from env                                                                                                                                                            |
-| `internal/party/`      | SQLite store, queue invariants, playback engine, fake player                                                                                                                            |
-| `internal/catalog/`    | `Catalog` interface plus the deterministic fake                                                                                                                                         |
-| `internal/web/`        | HTTP handlers, templ pages, bundled HTMX/CSS                                                                                                                                            |
-| `internal/lyrics/`     | dux-go lookup, normalised payloads, worker pool, fixture                                                                                                                                |
-| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage-state.js` (stage state, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
+| Path                      | Contents                                                                                                                                                                                |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/quackster/`          | Entry point, config from env                                                                                                                                                            |
+| `internal/party/`         | SQLite store, queue invariants, playback engine, fake player                                                                                                                            |
+| `internal/party/queries/` | Hand-written SQL; sqlc generates `internal/party/partydb/` from it                                                                                                                      |
+| `internal/catalog/`       | `Catalog` interface plus the deterministic fake                                                                                                                                         |
+| `internal/web/`           | HTTP handlers, templ pages, bundled HTMX/CSS                                                                                                                                            |
+| `internal/lyrics/`        | dux-go lookup, normalised payloads, worker pool, fixture                                                                                                                                |
+| `internal/web/static/`    | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage-state.js` (stage state, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
 
-Generated `*_templ.go` files are committed so a plain `go build` needs no templ.
+Generated `*_templ.go` and `internal/party/partydb/` files are committed so a
+plain `go build` needs neither templ nor sqlc.
 
 ## Playback spike (milestone 0, done)
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"quackster/internal/catalog"
+	"quackster/internal/party/partydb"
 )
 
 const maxWaitingPerGuest = 3
@@ -19,32 +20,38 @@ func (s *Store) Request(ctx context.Context, partyID, guestID int64, t catalog.T
 		return nil, err
 	}
 	defer tx.Rollback()
+	q := s.q.WithTx(tx)
 
-	if _, err := partyByID(ctx, tx, partyID); err != nil {
+	if _, err := partyByID(ctx, q, partyID); err != nil {
 		return nil, err
 	}
-	var dup int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM entry WHERE party_id = ? AND provider = ? AND track_id = ? AND state IN ('waiting', 'current')`,
-		partyID, t.Provider, t.ID).Scan(&dup); err != nil {
+	dup, err := q.CountActiveTrack(ctx, partydb.CountActiveTrackParams{
+		PartyID: partyID, Provider: t.Provider, TrackID: t.ID,
+	})
+	if err != nil {
 		return nil, err
 	}
 	if dup > 0 {
 		return nil, ErrDuplicateSong
 	}
-	var waiting int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM entry WHERE party_id = ? AND guest_id = ? AND state = 'waiting'`,
-		partyID, guestID).Scan(&waiting); err != nil {
+	waiting, err := q.CountWaitingForGuest(ctx, partydb.CountWaitingForGuestParams{PartyID: partyID, GuestID: guestID})
+	if err != nil {
 		return nil, err
 	}
 	if waiting >= maxWaitingPerGuest {
 		return nil, ErrTooManyWaiting
 	}
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO entry (party_id, guest_id, provider, track_id, title, artist, album, duration_ms, cover_url, lyric_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'looking_up')`,
-		partyID, guestID, t.Provider, t.ID, t.Title, t.Artist, t.Album, t.DurationMs, t.CoverURL)
+	id, err := q.CreateEntry(ctx, partydb.CreateEntryParams{
+		PartyID:    partyID,
+		GuestID:    guestID,
+		Provider:   t.Provider,
+		TrackID:    t.ID,
+		Title:      t.Title,
+		Artist:     t.Artist,
+		Album:      t.Album,
+		DurationMs: t.DurationMs,
+		CoverURL:   t.CoverURL,
+	})
 	if err != nil {
 		// Name the columns so only the active-track index maps to ErrDuplicateSong.
 		if strings.Contains(err.Error(), "entry.track_id") {
@@ -52,11 +59,7 @@ func (s *Store) Request(ctx context.Context, partyID, guestID int64, t catalog.T
 		}
 		return nil, err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return nil, err
-	}
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -71,8 +74,12 @@ func (s *Store) Request(ctx context.Context, partyID, guestID int64, t catalog.T
 }
 
 func (s *Store) entryByID(ctx context.Context, id int64) (*Entry, error) {
-	return scanEntry(s.db.QueryRowContext(ctx,
-		`SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id WHERE e.id = ?`, id))
+	row, err := s.q.EntryByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	e := Entry(row)
+	return &e, nil
 }
 
 // Boost moves one of the caller's waiting entries ahead of ordinary requests,
@@ -83,40 +90,35 @@ func (s *Store) Boost(ctx context.Context, partyID, guestID, entryID int64) erro
 		return err
 	}
 	defer tx.Rollback()
+	q := s.q.WithTx(tx)
 
-	var owner, party int64
-	var state string
-	err = tx.QueryRowContext(ctx, `SELECT guest_id, party_id, state FROM entry WHERE id = ?`, entryID).
-		Scan(&owner, &party, &state)
-	if errors.Is(err, sql.ErrNoRows) || party != partyID {
+	owner, err := q.EntryOwner(ctx, entryID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotWaiting
 	}
 	if err != nil {
 		return err
 	}
-	if owner != guestID {
-		return ErrNotYourEntry
-	}
-	if state != EntryWaiting {
+	if owner.PartyID != partyID || owner.State != EntryWaiting {
 		return ErrNotWaiting
 	}
-	var spent bool
-	if err := tx.QueryRowContext(ctx, `SELECT boost_spent FROM guest WHERE id = ? AND party_id = ?`, guestID, partyID).
-		Scan(&spent); err != nil {
+	if owner.GuestID != guestID {
+		return ErrNotYourEntry
+	}
+	spent, err := q.GuestBoostSpent(ctx, partydb.GuestBoostSpentParams{ID: guestID, PartyID: partyID})
+	if err != nil {
 		return err
 	}
 	if spent {
 		return ErrBoostSpent
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE entry SET boost_seq = (SELECT COALESCE(MAX(boost_seq), 0) + 1 FROM entry WHERE party_id = ?)
-		WHERE id = ?`, partyID, entryID); err != nil {
+	if err := q.BoostEntry(ctx, partydb.BoostEntryParams{PartyID: partyID, ID: entryID}); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE guest SET boost_spent = 1 WHERE id = ?`, guestID); err != nil {
+	if err := q.MarkBoostSpent(ctx, guestID); err != nil {
 		return err
 	}
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -128,14 +130,12 @@ func (s *Store) Boost(ctx context.Context, partyID, guestID, entryID int64) erro
 
 // Remove drops a waiting request. Hosts may remove anyone's; guests only their own.
 func (s *Store) Remove(ctx context.Context, partyID, entryID, guestID int64, host bool) error {
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE entry SET state = 'removed'
-		WHERE id = ? AND party_id = ? AND state = 'waiting' AND (guest_id = ? OR ?)`,
-		entryID, partyID, guestID, host)
+	n, err := s.q.RemoveEntry(ctx, partydb.RemoveEntryParams{
+		ID: entryID, PartyID: partyID, GuestID: guestID, Host: host,
+	})
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
 	if n == 0 {
 		return ErrNotWaiting
 	}
@@ -144,7 +144,7 @@ func (s *Store) Remove(ctx context.Context, partyID, entryID, guestID int64, hos
 		return err
 	}
 	defer tx.Rollback()
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, s.q.WithTx(tx), partyID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -156,44 +156,41 @@ func (s *Store) Remove(ctx context.Context, partyID, entryID, guestID int64, hos
 
 // Queue lists the current entry first, then waiting entries in play order.
 func (s *Store) Queue(ctx context.Context, partyID int64) ([]*Entry, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id
-		WHERE e.party_id = ? AND e.state IN ('waiting', 'current')
-		ORDER BY (e.state = 'current') DESC, (e.boost_seq IS NULL), e.boost_seq, e.id`, partyID)
+	rows, err := s.q.Queue(ctx, partyID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []*Entry
-	for rows.Next() {
-		e, err := scanEntry(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
+	for _, row := range rows {
+		e := Entry(row)
+		out = append(out, &e)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Entry reads one entry of this party; a row from another party is not found.
 func (s *Store) Entry(ctx context.Context, partyID, entryID int64) (*Entry, error) {
-	e, err := scanEntry(s.db.QueryRowContext(ctx, `
-		SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id
-		WHERE e.id = ? AND e.party_id = ?`, entryID, partyID))
+	row, err := s.q.EntryOfParty(ctx, partydb.EntryOfPartyParams{ID: entryID, PartyID: partyID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	e := Entry(row)
+	return &e, nil
 }
 
 func (s *Store) CurrentEntry(ctx context.Context, partyID int64) (*Entry, error) {
-	e, err := scanEntry(s.db.QueryRowContext(ctx, `
-		SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id
-		WHERE e.party_id = ? AND e.state = 'current'`, partyID))
+	row, err := s.q.CurrentEntry(ctx, partyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	e := Entry(row)
+	return &e, nil
 }
 
 // Advance closes the current attempt and reserves the next entry with a fresh
@@ -205,8 +202,9 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		return nil, nil, err
 	}
 	defer tx.Rollback()
+	q := s.q.WithTx(tx)
 
-	p, err := partyByID(ctx, tx, partyID)
+	p, err := partyByID(ctx, q, partyID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -214,27 +212,20 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		return nil, nil, ErrStale
 	}
 	if outcome != "" {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE entry SET state = ? WHERE party_id = ? AND state = 'current'`, outcome, partyID); err != nil {
+		params := partydb.FinishCurrentEntryParams{State: outcome, PartyID: partyID}
+		if err := q.FinishCurrentEntry(ctx, params); err != nil {
 			return nil, nil, err
 		}
 	}
-	next, err := scanEntry(tx.QueryRowContext(ctx, `
-		SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id
-		WHERE e.party_id = ? AND e.state = 'waiting'
-		ORDER BY (e.boost_seq IS NULL), e.boost_seq, e.id
-		LIMIT 1`, partyID))
+	row, err := q.NextWaiting(ctx, partyID)
 	if errors.Is(err, sql.ErrNoRows) {
-		if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+		if err := s.bumpRevision(ctx, q, partyID); err != nil {
 			return nil, nil, err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE party SET state = 'idle', current_entry = NULL, active_play = active_play + 1,
-			 lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ?`,
-			partyID); err != nil {
+		if err := q.ClearCurrentEntry(ctx, partyID); err != nil {
 			return nil, nil, err
 		}
-		p, err := partyByID(ctx, tx, partyID)
+		p, err := partyByID(ctx, q, partyID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -247,25 +238,27 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 	if err != nil {
 		return nil, nil, err
 	}
+	next := Entry(row)
 	state := StatePaused
 	if running {
 		state = StateRunning
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE entry SET state = 'current' WHERE id = ?`, next.ID); err != nil {
+	if err := q.MarkEntryCurrent(ctx, next.ID); err != nil {
 		return nil, nil, err
 	}
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return nil, nil, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET state = ?, current_entry = ?, active_play = active_play + 1,
-		 lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ?`,
-		state, next.ID, partyID); err != nil {
+	start := partydb.StartNextEntryParams{
+		State:        state,
+		CurrentEntry: sql.NullInt64{Int64: next.ID, Valid: true},
+		ID:           partyID,
+	}
+	if err := q.StartNextEntry(ctx, start); err != nil {
 		return nil, nil, err
 	}
 	next.State = EntryCurrent
-	p, err = partyByID(ctx, tx, partyID)
+	p, err = partyByID(ctx, q, partyID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -273,7 +266,7 @@ func (s *Store) Advance(ctx context.Context, partyID, expectPlay int64, outcome 
 		return nil, nil, err
 	}
 	s.publish(ctx)
-	return p, next, nil
+	return p, &next, nil
 }
 
 // SetState records an observed playback state for the current attempt.
@@ -283,14 +276,15 @@ func (s *Store) SetState(ctx context.Context, partyID int64, state string) (*Par
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	q := s.q.WithTx(tx)
+
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET state = ? WHERE id = ?`, state, partyID); err != nil {
+	if err := q.SetPartyState(ctx, partydb.SetPartyStateParams{State: state, ID: partyID}); err != nil {
 		return nil, err
 	}
-	p, err := partyByID(ctx, tx, partyID)
+	p, err := partyByID(ctx, q, partyID)
 	if err != nil {
 		return nil, err
 	}
@@ -309,15 +303,15 @@ func (s *Store) NewAttempt(ctx context.Context, partyID int64) (*Party, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	q := s.q.WithTx(tx)
+
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET active_play = active_play + 1, lyric_line = 0, cursor_rev = cursor_rev + 1
-		 WHERE id = ?`, partyID); err != nil {
+	if err := q.BumpActivePlay(ctx, partyID); err != nil {
 		return nil, err
 	}
-	p, err := partyByID(ctx, tx, partyID)
+	p, err := partyByID(ctx, q, partyID)
 	if err != nil {
 		return nil, err
 	}

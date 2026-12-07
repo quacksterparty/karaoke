@@ -1,0 +1,17 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/party/schema.sql"
+    queries: "internal/party/queries"
+    gen:
+      go:
+        package: "partydb"
+        out: "internal/party/partydb"
+        overrides:
+          # INTEGER 0/1 is a bool in the domain; keep it typed instead of int64.
+          - column: "guest.boost_spent"
+            go_type: "bool"
+        # The domain structs spell these acronyms out, so the generated rows
+        # stay convertible to them with a plain struct conversion.
+        # ("id" is sqlc's default; ms stays DurationMs to match.)
+        initialisms: ["id", "url", "json"]

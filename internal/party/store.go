@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
+
+	"quackster/internal/party/partydb"
 )
 
 //go:embed schema.sql
@@ -37,9 +39,12 @@ var (
 
 type Store struct {
 	db  *sql.DB
+	q   *partydb.Queries
 	hub *Hub
 }
 
+// These three mirror the generated row structs field for field, so a row
+// converts with Party(row), Entry(row) or Guest(row) and no Scan plumbing.
 type Party struct {
 	ID           int64
 	Invite       string
@@ -98,7 +103,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	s := &Store{db: db, hub: NewHub()}
+	s := &Store{db: db, q: partydb.New(db), hub: NewHub()}
 	// A crash must not look like a playing attempt on recovery: keep the
 	// current request, invalidate its attempt, wait for an explicit Resume.
 	tx, err := db.Begin()
@@ -106,13 +111,13 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err := tx.Exec(`UPDATE revision SET value = value + 1`); err != nil {
+	q := s.q.WithTx(tx)
+	if err := q.BumpRevision(context.Background()); err != nil {
 		tx.Rollback()
 		db.Close()
 		return nil, fmt.Errorf("recover: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE party SET state = 'paused', active_play = active_play + 1,
-		revision = (SELECT value FROM revision) WHERE state = 'running'`); err != nil {
+	if err := q.PauseRunningParty(context.Background()); err != nil {
 		tx.Rollback()
 		db.Close()
 		return nil, fmt.Errorf("recover: %w", err)
@@ -193,11 +198,11 @@ func (s *Store) EnsureParty(ctx context.Context) (*Party, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE revision SET value = value + 1`); err != nil {
+	q := s.q.WithTx(tx)
+	if err := q.BumpRevision(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO party (invite, revision) VALUES (?, (SELECT value FROM revision))`, invite[:32]); err != nil {
+	if err := q.CreateParty(ctx, invite[:32]); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -211,56 +216,56 @@ func (s *Store) EnsureParty(ctx context.Context) (*Party, error) {
 	return p, nil
 }
 
-const partyCols = `id, invite, state, current_entry, active_play, revision, lyric_line, cursor_rev`
-
-// queryRower is satisfied by both *sql.DB and *sql.Tx, so callers read a party
-// the same way inside and outside a transaction.
-type queryRower interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func partyByID(ctx context.Context, q queryRower, id int64) (*Party, error) {
-	return scanParty(q.QueryRowContext(ctx, `SELECT `+partyCols+` FROM party WHERE id = ?`, id))
-}
-
-func (s *Store) Party(ctx context.Context) (*Party, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+partyCols+` FROM party ORDER BY id DESC LIMIT 1`)
-	return scanParty(row)
-}
-
-func (s *Store) PartyByInvite(ctx context.Context, invite string) (*Party, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+partyCols+` FROM party WHERE invite = ?`, invite)
-	return scanParty(row)
-}
-
-type rowScanner interface{ Scan(...any) error }
-
-func scanParty(row rowScanner) (*Party, error) {
-	var p Party
-	err := row.Scan(&p.ID, &p.Invite, &p.State, &p.CurrentEntry, &p.ActivePlay, &p.Revision, &p.LyricLine, &p.CursorRev)
+// partyByID reads a party through whichever Queries handle is in play, so
+// callers read one the same way inside and outside a transaction.
+func partyByID(ctx context.Context, q *partydb.Queries, id int64) (*Party, error) {
+	row, err := q.PartyByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoParty
 	}
 	if err != nil {
 		return nil, err
 	}
+	p := Party(row)
 	return &p, nil
 }
 
-func (s *Store) bumpRevision(ctx context.Context, tx *sql.Tx, partyID int64) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE revision SET value = value + 1`); err != nil {
+func (s *Store) Party(ctx context.Context) (*Party, error) {
+	row, err := s.q.CurrentParty(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNoParty
+	}
+	if err != nil {
+		return nil, err
+	}
+	p := Party(row)
+	return &p, nil
+}
+
+func (s *Store) PartyByInvite(ctx context.Context, invite string) (*Party, error) {
+	row, err := s.q.PartyByInvite(ctx, invite)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNoParty
+	}
+	if err != nil {
+		return nil, err
+	}
+	p := Party(row)
+	return &p, nil
+}
+
+func (s *Store) bumpRevision(ctx context.Context, q *partydb.Queries, partyID int64) error {
+	if err := q.BumpRevision(ctx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx,
-		`UPDATE party SET revision = (SELECT value FROM revision) WHERE id = ?`, partyID)
-	return err
+	return q.SetPartyRevision(ctx, partyID)
 }
 
 // Revision is the current counter. It is served even without a party, so an
 // ended party is a newer revision than the party's own last one.
 func (s *Store) Revision(ctx context.Context) int64 {
-	var v int64
-	if err := s.db.QueryRowContext(ctx, `SELECT value FROM revision WHERE id = 1`).Scan(&v); err != nil {
+	v, err := s.q.Revision(ctx)
+	if err != nil {
 		return 0
 	}
 	return v
@@ -291,13 +296,14 @@ func (s *Store) EndParty(ctx context.Context, partyID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session WHERE party_id = ?`, partyID); err != nil {
+	q := s.q.WithTx(tx)
+	if err := q.DeletePartySessions(ctx, sql.NullInt64{Int64: partyID, Valid: true}); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM party WHERE id = ?`, partyID); err != nil {
+	if err := q.DeleteParty(ctx, partyID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE revision SET value = value + 1`); err != nil {
+	if err := q.BumpRevision(ctx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -313,9 +319,12 @@ func (s *Store) NewSession(ctx context.Context, kind string, partyID, guestID in
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO session (token_hash, kind, party_id, guest_id) VALUES (?, ?, ?, ?)`,
-		hashToken(tok), kind, partyID, guestID)
+	err = s.q.CreateSession(ctx, partydb.CreateSessionParams{
+		TokenHash: hashToken(tok),
+		Kind:      kind,
+		PartyID:   sql.NullInt64{Int64: partyID, Valid: true},
+		GuestID:   sql.NullInt64{Int64: guestID, Valid: true},
+	})
 	if err != nil {
 		return "", err
 	}
@@ -334,33 +343,29 @@ func (s *Store) LookupSession(ctx context.Context, tok string) (*Session, bool) 
 	if tok == "" {
 		return nil, false
 	}
-	var (
-		sess    Session
-		guestID sql.NullInt64
-		name    sql.NullString
-		boost   sql.NullBool
-	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT s.kind, COALESCE(s.party_id, 0), s.guest_id, g.name, g.boost_spent
-		FROM session s LEFT JOIN guest g ON g.id = s.guest_id
-		WHERE s.token_hash = ?`, hashToken(tok)).Scan(&sess.Kind, &sess.PartyID, &guestID, &name, &boost)
+	row, err := s.q.SessionByToken(ctx, hashToken(tok))
 	if err != nil {
 		return nil, false
 	}
-	sess.GuestID = guestID.Int64
-	sess.GuestName = name.String
-	sess.BoostSpent = boost.Bool
-	return &sess, true
+	return &Session{
+		Kind:       row.Kind,
+		PartyID:    row.PartyID.Int64,
+		GuestID:    row.GuestID.Int64,
+		GuestName:  row.Name.String,
+		BoostSpent: row.BoostSpent,
+	}, true
 }
 
 func (s *Store) GuestByID(ctx context.Context, id int64) (*Guest, error) {
-	var g Guest
-	err := s.db.QueryRowContext(ctx, `SELECT id, party_id, name, boost_spent FROM guest WHERE id = ?`, id).
-		Scan(&g.ID, &g.PartyID, &g.Name, &g.BoostSpent)
+	row, err := s.q.GuestByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrGuestNotFound
 	}
-	return &g, err
+	if err != nil {
+		return nil, err
+	}
+	g := Guest(row)
+	return &g, nil
 }
 
 // Join creates the guest for this party. An existing browser is recognised by
@@ -371,8 +376,7 @@ func (s *Store) Join(ctx context.Context, partyID int64, name string) (*Guest, e
 		return nil, ErrBadName
 	}
 	key := strings.ToLower(name)
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO guest (party_id, name, name_key) VALUES (?, ?, ?)`, partyID, name, key)
+	err := s.q.CreateGuest(ctx, partydb.CreateGuestParams{PartyID: partyID, Name: name, NameKey: key})
 	if err != nil {
 		// Matching the column names, not just "UNIQUE", keeps a different
 		// constraint from being reported as a taken name.
@@ -381,61 +385,37 @@ func (s *Store) Join(ctx context.Context, partyID int64, name string) (*Guest, e
 		}
 		return nil, err
 	}
-	row := s.db.QueryRowContext(ctx,
-		`SELECT id, party_id, name, boost_spent FROM guest WHERE party_id = ? AND name_key = ?`,
-		partyID, key)
-	var g Guest
-	if err := row.Scan(&g.ID, &g.PartyID, &g.Name, &g.BoostSpent); err != nil {
-		return nil, err
-	}
-	return &g, nil
-}
-
-func scanEntry(row rowScanner) (*Entry, error) {
-	var e Entry
-	err := row.Scan(&e.ID, &e.PartyID, &e.GuestID, &e.GuestName, &e.Provider, &e.TrackID,
-		&e.Title, &e.Artist, &e.Album, &e.DurationMs, &e.CoverURL, &e.LyricText,
-		&e.LyricStatus, &e.LyricJSON, &e.LyricCredit, &e.LyricRev, &e.State, &e.BoostSeq)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, sql.ErrNoRows
-	}
+	row, err := s.q.GuestByName(ctx, partydb.GuestByNameParams{PartyID: partyID, NameKey: key})
 	if err != nil {
 		return nil, err
 	}
-	return &e, nil
+	g := Guest(row)
+	return &g, nil
 }
-
-const entryCols = `e.id, e.party_id, e.guest_id, g.name, e.provider, e.track_id, e.title, e.artist,
-	e.album, e.duration_ms, e.cover_url, e.lyric_text, e.lyric_status, e.lyric_json, e.lyric_credit,
-	e.lyric_rev, e.state, e.boost_seq`
 
 // Output is the host's chosen Music Assistant player, kept across restarts and
 // applied at startup. It is only changeable between parties.
 func (s *Store) Output(ctx context.Context) (playerID, name string, ok bool) {
-	err := s.db.QueryRowContext(ctx, `SELECT player_id, name FROM output WHERE id = 1`).Scan(&playerID, &name)
-	return playerID, name, err == nil
+	row, err := s.q.Output(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	return row.PlayerID, row.Name, true
 }
 
 func (s *Store) SaveOutput(ctx context.Context, playerID, name string) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO output (id, player_id, name) VALUES (1, ?, ?)
-		 ON CONFLICT (id) DO UPDATE SET player_id = excluded.player_id, name = excluded.name`,
-		playerID, name)
-	return err
+	return s.q.SaveOutput(ctx, partydb.SaveOutputParams{PlayerID: playerID, Name: name})
 }
 
 // Setting reads a small persisted UI setting, falling back to def.
 func (s *Store) Setting(ctx context.Context, key, def string) string {
-	var value string
-	if err := s.db.QueryRowContext(ctx, `SELECT value FROM setting WHERE key = ?`, key).Scan(&value); err != nil {
+	value, err := s.q.Setting(ctx, key)
+	if err != nil {
 		return def
 	}
 	return value
 }
 
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-		key, value)
-	return err
+	return s.q.SaveSetting(ctx, partydb.SaveSettingParams{Key: key, Value: value})
 }

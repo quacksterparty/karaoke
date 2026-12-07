@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"quackster/internal/party/partydb"
 )
 
 // lyricPlainOnly mirrors lyrics.PlainOnly. The store keeps its own copy so the
@@ -20,22 +22,24 @@ func (s *Store) AttachLyrics(ctx context.Context, partyID, entryID int64, status
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `
-		UPDATE entry
-		SET lyric_status = ?, lyric_json = ?, lyric_credit = ?, lyric_rev = lyric_rev + 1
-		WHERE id = ? AND party_id = ? AND lyric_text = ''
-		  AND (lyric_status = 'looking_up' OR lyric_status = 'lookup_failed')`,
-		status, payload, credit, entryID, partyID)
+	q := s.q.WithTx(tx)
+
+	n, err := q.AttachLyrics(ctx, partydb.AttachLyricsParams{
+		LyricStatus: status,
+		LyricJSON:   payload,
+		LyricCredit: credit,
+		ID:          entryID,
+		PartyID:     partyID,
+	})
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
 	if n == 0 {
 		return false, nil
 	}
 	// The revision bump is what wakes the open streams; lyrics are re-fetched
 	// by the client when it sees it.
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -54,26 +58,26 @@ func (s *Store) PasteLyrics(ctx context.Context, partyID, entryID int64, text st
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `
-		UPDATE entry
-		SET lyric_text = ?, lyric_status = 'plain_only', lyric_json = '', lyric_credit = '',
-		    lyric_rev = lyric_rev + 1
-		WHERE id = ? AND party_id = ?`, text, entryID, partyID)
+	q := s.q.WithTx(tx)
+
+	n, err := q.PasteLyrics(ctx, partydb.PasteLyricsParams{LyricText: text, ID: entryID, PartyID: partyID})
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return sql.ErrNoRows
 	}
 	// A revision bump wakes the open streams; lyrics are re-fetched by the client.
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return err
 	}
 	// Only the playing song owns the cursor: a paste for a song still in the
 	// queue must not rewind the room's line.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ? AND current_entry = ?`,
-		partyID, entryID); err != nil {
+	reset := partydb.ResetLyricLineParams{
+		ID:           partyID,
+		CurrentEntry: sql.NullInt64{Int64: entryID, Valid: true},
+	}
+	if err := q.ResetLyricLine(ctx, reset); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -94,48 +98,45 @@ func (s *Store) MoveLyricLine(ctx context.Context, partyID, playID int64, delta,
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+	q := s.q.WithTx(tx)
 
-	p, err := partyByID(ctx, tx, partyID)
+	p, err := partyByID(ctx, q, partyID)
 	if err != nil {
 		return 0, 0, err
 	}
 	if p.ActivePlay != playID {
 		return 0, 0, ErrStale
 	}
-	var lyricLine, cursorRev, currentEntry int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT lyric_line, cursor_rev, COALESCE(current_entry, 0) FROM party WHERE id = ?`, partyID).
-		Scan(&lyricLine, &cursorRev, &currentEntry); err != nil {
+	cursor, err := q.PartyCursor(ctx, partyID)
+	if err != nil {
 		return 0, 0, err
 	}
 	// Plain lyrics can come from a provider or a paste; both are manual.
-	var status string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT lyric_status FROM entry WHERE id = ? AND party_id = ?`, currentEntry, partyID).
-		Scan(&status); err != nil {
+	status, err := q.EntryLyricStatus(ctx, partydb.EntryLyricStatusParams{
+		ID: cursor.CurrentEntry.Int64, PartyID: partyID,
+	})
+	if err != nil {
 		return 0, 0, err
 	}
 	if status != lyricPlainOnly {
 		return 0, 0, ErrNotManualLyrics
 	}
-	next := int(lyricLine) + delta
+	next := int(cursor.LyricLine) + delta
 	if next < 0 {
 		next = 0
 	}
 	if next > count-1 {
 		next = count - 1
 	}
-	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
+	if err := s.bumpRevision(ctx, q, partyID); err != nil {
 		return 0, 0, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET lyric_line = ?, cursor_rev = cursor_rev + 1 WHERE id = ?`,
-		next, partyID); err != nil {
+	if err := q.SetLyricLine(ctx, partydb.SetLyricLineParams{LyricLine: int64(next), ID: partyID}); err != nil {
 		return 0, 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
 	}
 	s.publish(ctx)
-	return next, cursorRev + 1, nil
+	return next, cursor.CursorRev + 1, nil
 }
