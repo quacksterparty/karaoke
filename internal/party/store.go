@@ -410,7 +410,7 @@ func (s *Store) Join(ctx context.Context, partyID int64, name string) (*Guest, e
 }
 
 // Output is the host's chosen Music Assistant player, kept across restarts and
-// applied at startup. It is only changeable between parties.
+// applied at startup. Changing it mid-party restarts the current song there.
 func (s *Store) Output(ctx context.Context) (playerID, name string, ok bool) {
 	row, err := s.q.Output(ctx)
 	if err != nil {

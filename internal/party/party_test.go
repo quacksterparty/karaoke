@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"go.uber.org/goleak"
 
@@ -362,8 +363,12 @@ func TestRestartReattachesToTheAttemptLeftPlaying(t *testing.T) {
 		t.Fatal("a fresh player must not appear to be on the old attempt")
 	}
 
-	if err := engine.Restore(ctx); err != nil {
+	adopted, err := engine.Restore(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !adopted {
+		t.Fatal("the restart did not re-attach to the attempt left playing")
 	}
 	snap, ok := player.Snapshot(ctx, engine.attempt(after, cur))
 	if !ok || !snap.Playing {
@@ -405,8 +410,12 @@ func TestRestoreWithoutTheItemKeepsThePartyPaused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restarted.Close()
-	if err := NewEngine(restarted, NoTarget{}).Restore(ctx); err != nil {
+	adopted, err := NewEngine(restarted, NoTarget{}).Restore(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if adopted {
+		t.Fatal("nothing can be adopted without a player")
 	}
 	after, err := restarted.Party(ctx)
 	if err != nil {
@@ -442,11 +451,15 @@ func TestRestoreIgnoresAStalePlayTarget(t *testing.T) {
 		t.Fatalf("current request lost: %+v %v", cur, err)
 	}
 	player := newFakeTarget(t)
-	if err := NewEngine(s, player).Restore(ctx); err != nil {
+	adopted, err := NewEngine(s, player).Restore(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := player.Snapshot(ctx, engine.attempt(p, cur)); ok {
+	if adopted {
 		t.Fatal("a record older than the current attempt must not be adopted")
+	}
+	if _, ok := player.Snapshot(ctx, engine.attempt(p, cur)); ok {
+		t.Fatal("a stale record must not make the player look busy")
 	}
 }
 
@@ -674,6 +687,124 @@ func TestEngineFollowsSwappedTarget(t *testing.T) {
 		cur, err = s.CurrentEntry(ctx, p.ID)
 		if err != nil || cur == nil || cur.Title != "B" {
 			t.Fatalf("new target's end did not advance: %+v %v", cur, err)
+		}
+	})
+}
+
+func TestSwitchOutputRestartsTheSongOnTheNewPlayer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := testStore(t)
+		p, gs := joinTests(t, s, "Ada")
+		t1, t2 := newFakeTarget(t), newFakeTarget(t)
+		engine := NewEngine(s, t1)
+		go engine.Run(ctx)
+		synctest.Wait()
+
+		for _, tr := range []catalog.Track{songA, songB} {
+			if _, err := s.Request(ctx, p.ID, gs[0].ID, tr); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := engine.Resume(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		before, err := s.Party(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := engine.SwitchOutput(ctx, t2); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		after, err := s.Party(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.ActivePlay == before.ActivePlay {
+			t.Fatal("the switch must start a fresh attempt, not reuse the old one")
+		}
+		if after.State != StateRunning {
+			t.Fatalf("state after the switch = %q, want %q", after.State, StateRunning)
+		}
+		cur, err := s.CurrentEntry(ctx, after.ID)
+		if err != nil || cur == nil || cur.Title != songA.Title {
+			t.Fatalf("current entry after the switch = %+v, %v", cur, err)
+		}
+		snap, ok := t2.Snapshot(ctx, engine.attempt(after, cur))
+		if !ok || !snap.Playing {
+			t.Fatalf("the new player is not playing the song: %+v %v", snap, ok)
+		}
+		if snap.Position > 2*time.Second {
+			t.Fatalf("the song did not restart: position %s", snap.Position)
+		}
+		if _, ok := t1.Snapshot(ctx, engine.attempt(before, cur)); ok {
+			t.Fatal("the old player is still playing")
+		}
+	})
+}
+
+func TestSwitchOutputWhilePausedLeavesTheSongForTheHost(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := testStore(t)
+		p, gs := joinTests(t, s, "Ada")
+		t1, t2 := newFakeTarget(t), newFakeTarget(t)
+		engine := NewEngine(s, t1)
+		go engine.Run(ctx)
+		synctest.Wait()
+
+		if _, err := s.Request(ctx, p.ID, gs[0].ID, songA); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Resume(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Pause(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		if err := engine.SwitchOutput(ctx, t2); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		paused, err := s.Party(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if paused.State != StatePaused {
+			t.Fatalf("state after the switch = %q, want %q", paused.State, StatePaused)
+		}
+		cur, err := s.CurrentEntry(ctx, paused.ID)
+		if err != nil || cur == nil {
+			t.Fatalf("current entry = %+v, %v", cur, err)
+		}
+		if _, ok := t2.Snapshot(ctx, engine.attempt(paused, cur)); ok {
+			t.Fatal("a paused party must not start on the new player")
+		}
+
+		// The host's Play is what starts it there.
+		if err := engine.Resume(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		running, err := s.Party(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if running.State != StateRunning {
+			t.Fatalf("state after Play = %q, want %q", running.State, StateRunning)
+		}
+		if _, ok := t2.Snapshot(ctx, engine.attempt(running, cur)); !ok {
+			t.Fatal("Play did not start the song on the new player")
 		}
 	})
 }

@@ -16,7 +16,8 @@ type PlayerOption struct {
 }
 
 // Switcher owns the one Music Assistant backend and can move it to another
-// player between parties. It never switches mid-party.
+// player at any time. A running song does not follow: a Music Assistant queue
+// belongs to one player, so the engine restarts the song on the new one.
 type Switcher struct {
 	base Config
 
@@ -78,6 +79,16 @@ func (s *Switcher) Name() string {
 		return ""
 	}
 	return s.client.PlayerName()
+}
+
+// PlayerID is the bound player, or "" when no output is selected.
+func (s *Switcher) PlayerID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client == nil {
+		return ""
+	}
+	return s.client.playerID
 }
 
 // Reconcile pauses a leftover track from before a restart.

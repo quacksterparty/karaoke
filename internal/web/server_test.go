@@ -430,8 +430,10 @@ func TestHostOutputPicker(t *testing.T) {
 	t.Parallel()
 	picked := ""
 	h := newHarness(t)
+	current := "p1"
 	h.ws.SetOutputPicker(OutputPicker{
-		Name: func() string { return "Web (Firefox on Linux)" },
+		Name:    func() string { return "Web (Firefox on Linux)" },
+		Current: func() string { return current },
 		List: func(context.Context) ([]OutputOption, error) {
 			return []OutputOption{
 				{ID: "p1", Name: "Web (Firefox on Linux)"},
@@ -444,6 +446,7 @@ func TestHostOutputPicker(t *testing.T) {
 				return "", errors.New("unusable output")
 			}
 			picked = id
+			current = id
 			return "Kitchen", nil
 		},
 	})
@@ -467,8 +470,8 @@ func TestHostOutputPicker(t *testing.T) {
 		t.Fatalf("stored output = %q %q %v", id, name, ok)
 	}
 
-	// A party with nothing playing may still change output; once a song is
-	// current the output is locked, and guests cannot choose at all.
+	// A party with nothing playing may still change output, and so may one with
+	// a song current: the engine restarts that song on the new player.
 	res, _ = h.post(host, "/host/start-party", nil)
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("start party: %d", res.StatusCode)
@@ -479,13 +482,45 @@ func TestHostOutputPicker(t *testing.T) {
 	}
 	ada := h.guest("Ada")
 	h.lyricsTestEntry(ada)
-	res, body = h.post(host, "/host/output", url.Values{"player": {"p1"}})
-	if res.StatusCode != http.StatusConflict || !strings.Contains(body, "End the party") {
+	res, body = h.post(host, "/host/output", url.Values{"player": {"p2"}})
+	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("output change mid-party: %d %s", res.StatusCode, body)
+	}
+	if id, _, ok := h.store.Output(t.Context()); !ok || id != "p2" {
+		t.Fatalf("stored output after the mid-party change = %q %v", id, ok)
 	}
 	res, _ = h.post(ada, "/host/output", url.Values{"player": {"p2"}})
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("guest selected an output: %d", res.StatusCode)
+	}
+}
+
+// Two Music Assistant players can share a display name, so marking the selected
+// row by name lit up both of them and left no button to pick either.
+func TestOutputPickerMarksOneSelectedPlayer(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.ws.SetOutputPicker(OutputPicker{
+		Name:    func() string { return "Web (Firefox on Linux)" },
+		Current: func() string { return "POzTG2W1-Y9O7" },
+		List: func(context.Context) ([]OutputOption, error) {
+			return []OutputOption{
+				{ID: "POzTG2W1-Y9O7", Name: "Web (Firefox on Linux)"},
+				{ID: "g41pMxng7hlK", Name: "Web (Firefox on Linux)"},
+				{ID: "apead98b5b4b6e", Name: "Bett"},
+			}, nil
+		},
+	})
+	_, body := h.get(h.host(), "/host")
+	if n := strings.Count(body, ">selected<"); n != 1 {
+		t.Fatalf("selected players = %d, want 1", n)
+	}
+	if !strings.Contains(body, "Web (Firefox on Linux) · POzTG2") ||
+		!strings.Contains(body, "Web (Firefox on Linux) · g41pMx") {
+		t.Fatalf("same-named players are not tellable apart: %s", body)
+	}
+	if strings.Contains(body, "Bett · ") {
+		t.Fatal("a unique name should not carry an id")
 	}
 }
 

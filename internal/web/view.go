@@ -92,9 +92,10 @@ func (d hostLoginData) Render(ctx context.Context, w io.Writer) error {
 }
 
 type hostHomeData struct {
-	Output  string
-	Outputs []OutputOption
-	Err     string
+	Output   string
+	OutputID string
+	Outputs  []OutputOption
+	Err      string
 }
 
 func (d hostHomeData) Render(ctx context.Context, w io.Writer) error {
@@ -108,9 +109,22 @@ type hostDashData struct {
 	Now     nowData
 	QR      string
 	Output  string
-	// Outputs is empty while a song is current: the output cannot change then.
-	Outputs []OutputOption
-	Err     string
+	// OutputID is the selected player; the picker marks it by id because two
+	// players can share a display name.
+	OutputID string
+	Outputs  []OutputOption
+	Err      string
+}
+
+// outputLabel names a player, with a short id when another player shares the
+// name: two browser tabs of the same web player are otherwise identical rows.
+func outputLabel(o OutputOption, opts []OutputOption) string {
+	for _, other := range opts {
+		if other.ID != o.ID && other.Name == o.Name {
+			return o.Name + " · " + o.ID[:min(6, len(o.ID))]
+		}
+	}
+	return o.Name
 }
 
 type stagePageView struct{}
@@ -153,8 +167,6 @@ func (d nowData) Render(ctx context.Context, w io.Writer) error {
 	return nowPlaying(d).Render(ctx, w)
 }
 
-func (d nowData) line() string { return lineAt(d.Lines, d.Cursor) }
-
 // searchURL is the next page of the same query. show counts what is on screen.
 func searchURL(query string, show int) string {
 	return "/room/search?" + neturl.Values{
@@ -183,13 +195,6 @@ func geniusURL(e *party.Entry) string {
 		return "https://genius.com/"
 	}
 	return "https://genius.com/search?q=" + neturl.QueryEscape(e.Artist+" "+e.Title)
-}
-
-func lineAt(lines []string, i int) string {
-	if i < 0 || i >= len(lines) {
-		return ""
-	}
-	return lines[i]
 }
 
 // manualLineClass marks the line the requester is on, so a plain-lyric song is

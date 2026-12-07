@@ -136,10 +136,14 @@ port). Off loopback the scheme must be `https`, because session cookies are
 The `/events` stream sends `X-Accel-Buffering: no`; if the proxy is not nginx,
 confirm it does not buffer that response, or push degrades to the 12 s poll.
 
-**Music Assistant player.** The room output is chosen on `/host` (before a party
-starts); the choice is stored and reused across restarts, and `MA_PLAYER_ID` is
-only the fallback default. A selected player is validated at startup and on
-selection: it must exist, be non-grouped, and the server must have TIDAL. The
+**Music Assistant player.** The room output is chosen on `/host`; the choice is
+stored and reused across restarts, and `MA_PLAYER_ID` is only the fallback
+default. It can be moved to another player at any time, including while a song
+plays: the old player stops and the current song restarts from the top there,
+because a Music Assistant queue belongs to one player. A selected player is
+validated at startup and on selection: it must exist, be non-grouped, and the
+server must have TIDAL. Players that share a display name (two tabs of the
+sendspin web player look identical to MA) are listed with a short player id. The
 sendspin web player is a browser tab: it must stay open and awake for the whole party, takes ~8 s to
 reach `playing`, and reports a paused queue as `state=idle`. If the tab sleeps or
 closes, the app shows the target as unavailable rather than a natural end; wake

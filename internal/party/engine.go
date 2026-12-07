@@ -37,8 +37,9 @@ func (e *Engine) Target() Target {
 	return e.target
 }
 
-// SetTarget swaps the output between parties and wakes Run so it listens to
-// the new target's events instead of the old one.
+// SetTarget swaps the output and wakes Run so it listens to the new target's
+// events instead of the old one. It moves no audio: SwitchOutput is the
+// host-facing switch that also carries the current song over.
 func (e *Engine) SetTarget(t Target) {
 	e.mu.Lock()
 	e.target = t
@@ -47,6 +48,45 @@ func (e *Engine) SetTarget(t Target) {
 	case e.swapped <- struct{}{}:
 	default:
 	}
+}
+
+// SwitchOutput moves the room to another output mid-party. The old player
+// stops and a running song restarts from the top on the new one; a paused
+// party stays paused and keeps its current request for the host to start.
+func (e *Engine) SwitchOutput(ctx context.Context, t Target) error {
+	p, err := e.store.Party(ctx)
+	if errors.Is(err, ErrNoParty) {
+		p = nil
+	} else if err != nil {
+		return err
+	}
+	// The attempt is invalidated before the old player stops, so a late end
+	// event from it cannot advance the queue while the song moves.
+	var cur *Entry
+	if p != nil && p.CurrentEntry.Valid && p.State == StateRunning {
+		if cur, err = e.store.CurrentEntry(ctx, p.ID); err != nil {
+			return err
+		}
+		if cur != nil {
+			if p, err = e.store.NewAttempt(ctx, p.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if err := e.Target().Stop(ctx); err != nil && !errors.Is(err, ErrNoOutput) {
+		// The new output is already open, so the room still gets its song;
+		// a player that will not stop must not block the move.
+		slog.Warn("engine: could not stop the old output", "err", err)
+	}
+	e.SetTarget(t)
+	if cur == nil {
+		return nil
+	}
+	// A failed start parks the party paused, the same as any other start.
+	if err := e.play(ctx, p, cur); err != nil {
+		slog.Error("engine: could not start the song on the new output", "party_id", p.ID, "err", err)
+	}
+	return nil
 }
 
 // Run drains natural-end reports and queue nudges until ctx is cancelled.
@@ -238,40 +278,41 @@ func (e *Engine) play(ctx context.Context, p *Party, entry *Entry) error {
 // stage keeps following the song and its natural end is still noticed. The
 // player never stopped, so this starts nothing: it hands the target back the
 // queue item it started before, and belief about it comes from what the player
-// reports now.
-func (e *Engine) Restore(ctx context.Context) error {
+// reports now. adopted reports whether the target is following that item, which
+// tells the caller not to pause the track the room was left playing.
+func (e *Engine) Restore(ctx context.Context) (adopted bool, err error) {
 	p, err := e.store.Party(ctx)
 	if errors.Is(err, ErrNoParty) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !p.CurrentEntry.Valid {
-		return nil
+		return false, nil
 	}
 	playID, itemID, ok := e.store.PlayTarget(ctx)
 	if !ok || itemID == "" {
-		return nil
+		return false, nil
 	}
 	// Open invalidates a running attempt by bumping its play ID, so a record
 	// from the previous process is one or two steps behind this one. Anything
 	// older belongs to a song the party has already left.
 	if playID != p.ActivePlay && playID+1 != p.ActivePlay {
-		return nil
+		return false, nil
 	}
 	cur, err := e.store.CurrentEntry(ctx, p.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if cur == nil {
-		return nil
+		return false, nil
 	}
 	a := e.attempt(p, cur)
 	snap, ok := e.Target().Adopt(ctx, a, itemID)
 	if !ok {
 		// The player is not on it: keep the invalidation and wait for the host.
-		return nil
+		return false, nil
 	}
 	// The new attempt ID is the one nothing has played under yet, so record the
 	// item against it; the next restart then lines up as well.
@@ -281,10 +322,10 @@ func (e *Engine) Restore(ctx context.Context) error {
 	if snap.Playing {
 		// Audio never stopped, so reporting the room as paused would be a lie.
 		if _, err := e.store.SetState(ctx, p.ID, StateRunning); err != nil {
-			return err
+			return true, err
 		}
 	}
 	slog.Info("engine: reattached to the attempt left playing", "party_id", p.ID,
 		"play_id", a.PlayID, "playing", snap.Playing, "position_s", snap.Position.Seconds())
-	return nil
+	return true, nil
 }

@@ -48,8 +48,11 @@ func main() {
 	}
 	engine := party.NewEngine(store, backend.target)
 	// The player keeps playing across a restart; adopt what it is on so the
-	// stage follows it and the song's end still advances the queue.
-	if err := engine.Restore(ctx); err != nil {
+	// stage follows it and the song's end still advances the queue. A track the
+	// player is not on is paused below instead, so a crash never leaves audio
+	// running unattended.
+	adopted, err := engine.Restore(ctx)
+	if err != nil {
 		slog.Warn("adopt the attempt left playing", "err", err)
 	}
 
@@ -66,7 +69,8 @@ func main() {
 	}
 	if sw := backend.switcher; sw != nil {
 		srv.SetOutputPicker(web.OutputPicker{
-			Name: sw.Name,
+			Name:    sw.Name,
+			Current: sw.PlayerID,
 			List: func(ctx context.Context) ([]web.OutputOption, error) {
 				players, err := sw.Players(ctx)
 				if err != nil {
@@ -83,17 +87,22 @@ func main() {
 				if err != nil {
 					return "", err
 				}
-				engine.SetTarget(sw.Target())
 				srv.SetCatalog(sw.Catalog())
+				if err := engine.SwitchOutput(ctx, roomTarget(sw)); err != nil {
+					return "", err
+				}
 				return name, nil
 			},
 		})
 		// A crash must not leave the room playing on its own: pause our own
-		// leftover track, never an unrelated source on the fixed player.
-		if p, err := store.Party(ctx); err == nil {
-			if cur, err := store.CurrentEntry(ctx, p.ID); err == nil && cur != nil {
-				if err := sw.Reconcile(ctx, cur.TrackID); err != nil {
-					slog.Warn("reconcile could not pause the leftover track", "err", err)
+		// leftover track, never an unrelated source on the fixed player. An
+		// adopted attempt is meant to keep playing, so it is left alone.
+		if !adopted {
+			if p, err := store.Party(ctx); err == nil {
+				if cur, err := store.CurrentEntry(ctx, p.ID); err == nil && cur != nil {
+					if err := sw.Reconcile(ctx, cur.TrackID); err != nil {
+						slog.Warn("reconcile could not pause the leftover track", "err", err)
+					}
 				}
 			}
 		}
@@ -164,13 +173,20 @@ func selectBackend(ctx context.Context, store *party.Store) (backend, error) {
 	if err != nil {
 		return backend{}, err
 	}
-	target := party.Target(party.NoTarget{})
-	if t := switcher.Target(); t != nil {
-		target = t
-	} else {
+	target := roomTarget(switcher)
+	if _, ok := target.(party.NoTarget); ok {
 		slog.Warn("no room output selected: pick one on the host page before starting a party")
 	}
 	return backend{cat: switcher.Catalog(), target: target, switcher: switcher}, nil
+}
+
+// roomTarget is the switcher's bound player, or the target that refuses every
+// command while no output is selected.
+func roomTarget(sw *music.Switcher) party.Target {
+	if t := sw.Target(); t != nil {
+		return t
+	}
+	return party.NoTarget{}
 }
 
 // requeueCurrentLyrics retries a lookup that a restart interrupted.

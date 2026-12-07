@@ -291,12 +291,12 @@ templ hostLogin(d hostLoginData) {
 }
 
 // outputChoices lists the usable players; the current one is marked, not a button.
-templ outputChoices(current string, opts []OutputOption) {
+templ outputChoices(currentID string, opts []OutputOption) {
 	for _, o := range opts {
 		<form method="post" action="/host/output" class="output-row">
 			<input type="hidden" name="player" value={ o.ID }/>
-			<span class="grow">{ o.Name }</span>
-			if o.Name == current {
+			<span class="grow">{ outputLabel(o, opts) }</span>
+			if o.ID == currentID {
 				<span class="pill">selected</span>
 			} else {
 				<button type="submit" class="small ghost">Use</button>
@@ -317,8 +317,8 @@ templ hostHome(d hostHomeData) {
 				<p class="eyebrow">@icon("speaker") Room output</p>
 				<p class="muted small">Playing on: { d.Output }</p>
 				if len(d.Outputs) > 0 {
-					<p class="muted small">Pick the fixed player. Playback never moves to another output while a song is current.</p>
-					@outputChoices(d.Output, d.Outputs)
+					<p class="muted small">Pick the fixed player. Moving to another one restarts the current song there.</p>
+					@outputChoices(d.OutputID, d.Outputs)
 				}
 			</section>
 			<p class="muted">Starting a party creates a fresh invite and queues.</p>
@@ -353,12 +353,15 @@ templ hostDashboard(d hostDashData) {
 				<p class="eyebrow">@icon("speaker") Room output</p>
 				<p class="muted small">Playing on: { d.Output }</p>
 				if len(d.Outputs) > 0 {
-					<p class="muted small">This party has not started playing yet, so the output can still change.</p>
-					@outputChoices(d.Output, d.Outputs)
+					<p class="muted small">Moving to another player restarts the current song there.</p>
+					@outputChoices(d.OutputID, d.Outputs)
 				}
 			</section>
 		</main>
 		@lyricsDialog()
+		<!-- The playing card scrolls and highlights its lyrics in the browser, the
+		     same as the room page. -->
+		<script type="module" src={ "/static/room.js?v=" + assetVersion }></script>
 	}
 }
 
@@ -379,30 +382,9 @@ templ hostLive(d hostLiveData) {
 			</form>
 		</section>
 		if d.Now.Current != nil {
-			<section class="card">
-				<p class="eyebrow">@icon("music") Playing</p>
-				<div class="now-head">
-					if d.Now.Current.CoverURL != "" {
-						<img class="now-cover" src={ templpkg.SafeURL(d.Now.Current.CoverURL) } alt="" width="56" height="56" loading="lazy"/>
-					}
-					<div>
-						<h2>{ d.Now.Current.Title }</h2>
-						<p class="muted">{ d.Now.Current.Artist } · { d.Now.Current.GuestName }</p>
-					</div>
-				</div>
-				if len(d.Now.Lines) > 0 {
-					<p class="now-line">{ d.Now.line() }</p>
-					<div class="controls">
-						@lineButton(d.Now.PlayID, -1)
-						@lineButton(d.Now.PlayID, 1)
-					</div>
-				} else if len(d.Now.Timed) > 0 {
-					<p class="muted small">Synced lyrics are on the stage.</p>
-				} else if d.Now.Status != lyrics.Instrumental && d.Now.Status != lyrics.LookingUp {
-					<p class="muted small">No timed lyrics for this one.</p>
-					@lyricsAdd(d.Now.Current, "Paste lyrics")
-				}
-			</section>
+			// The host reads the same card the room does: one component, so the
+			// two cannot drift on what a song's lyrics look like.
+			@nowPlaying(d.Now)
 		}
 		<section class="card">
 			<p class="eyebrow">@icon("list") Queue</p>

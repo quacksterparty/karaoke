@@ -37,13 +37,14 @@ type OutputOption struct {
 	Name string
 }
 
-// OutputPicker is the host-side choice of playback target: the current name,
-// the usable players, and the switch. Zero means the fake player is in use,
-// which hides the picker.
+// OutputPicker is the host-side choice of playback target: the current name and
+// player id, the usable players, and the switch. Zero means the fake player is
+// in use, which hides the picker.
 type OutputPicker struct {
-	Name   func() string
-	List   func(ctx context.Context) ([]OutputOption, error)
-	Select func(ctx context.Context, playerID string) (string, error)
+	Name    func() string
+	Current func() string
+	List    func(ctx context.Context) ([]OutputOption, error)
+	Select  func(ctx context.Context, playerID string) (string, error)
 }
 
 // SetOutputPicker wires the player list and the switch between party outputs.
@@ -518,15 +519,20 @@ func (s *Server) hostPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) hostHome(r *http.Request, msg string) hostHomeData {
-	return hostHomeData{Output: s.outputName(), Outputs: s.hostOutputs(r, nil), Err: msg}
+	return hostHomeData{Output: s.outputName(), OutputID: s.outputID(), Outputs: s.hostOutputs(r), Err: msg}
 }
 
-// hostOutputs lists the usable players, but not while a song is current: moving
-// the output would pull audio out from under it.
-func (s *Server) hostOutputs(r *http.Request, p *party.Party) []OutputOption {
-	if p != nil && p.CurrentEntry.Valid {
-		return nil
+// outputID is the player the room is on. The host page marks the selected row
+// by id, not name: two players can share a display name.
+func (s *Server) outputID() string {
+	if current := s.picker().Current; current != nil {
+		return current()
 	}
+	return ""
+}
+
+// hostOutputs lists the usable players.
+func (s *Server) hostOutputs(r *http.Request) []OutputOption {
 	picker := s.picker()
 	if picker.List == nil {
 		return nil
@@ -562,14 +568,15 @@ func (s *Server) renderHostDash(w http.ResponseWriter, r *http.Request, status i
 		return
 	}
 	s.render(w, r, status, hostDashData{
-		Party:   p,
-		JoinURL: s.joinURL(p),
-		Queue:   queue,
-		Now:     s.now(r.Context(), cur, p, nil),
-		QR:      s.qr(s.joinURL(p)),
-		Output:  s.outputName(),
-		Outputs: s.hostOutputs(r, p),
-		Err:     errMsg,
+		Party:    p,
+		JoinURL:  s.joinURL(p),
+		Queue:    queue,
+		Now:      s.now(r.Context(), cur, p, nil),
+		QR:       s.qr(s.joinURL(p)),
+		Output:   s.outputName(),
+		OutputID: s.outputID(),
+		Outputs:  s.hostOutputs(r),
+		Err:      errMsg,
 	})
 }
 
@@ -594,6 +601,9 @@ func (s *Server) hostLiveData(r *http.Request) hostLiveData {
 	}
 	if cur, err := s.store.CurrentEntry(r.Context(), p.ID); err == nil {
 		d.Now = s.now(r.Context(), cur, p, nil)
+		// The host may drive any song's lines (lyricControl allows it), so it
+		// gets the same buttons the requester sees.
+		d.Now.CanEdit = true
 	}
 	return d
 }
@@ -679,8 +689,7 @@ func (s *Server) hostSelectOutput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p := s.partyOrNil(r.Context()); p != nil && p.CurrentEntry.Valid {
-		s.renderHostDash(w, r, http.StatusConflict, "End the party before changing the output.")
-		return
+		slog.Info("host is moving the output mid-party", "party_id", p.ID, "player", r.FormValue("player"))
 	}
 	picker := s.picker()
 	if picker.Select == nil {
