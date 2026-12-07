@@ -11,16 +11,13 @@ development and tests.
 
 ## Requirements
 
-- Go 1.27.3
-- templ 0.3.1118 for regenerating templates:
-  `go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...`
-- sqlc 1.31.1 for regenerating the typed query layer:
-  `CGO_ENABLED=0 go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`
-  (config in `sqlc.yaml`, queries in `internal/party/queries/`)
+- Nix with flakes. `flake.lock` pins the Go 1.27 toolchain, templ 0.3.1118,
+  sqlc 1.31.1, golangci-lint, node and just, so there is nothing else to
+  install: `nix develop`, or `direnv allow` once.
 - No Node runtime in production.
 
 Build with `CGO_ENABLED=0`: the SQLite driver (`modernc.org/sqlite`) is pure Go
-and the Nix toolchain here has no gcc.
+and this toolchain has no gcc.
 
 ## Run
 
@@ -55,17 +52,25 @@ player, which is useful for UI work and tests.
 
 ## Checks
 
+Everything runs from the devshell; `just ci` is what CI runs.
+
 ```sh
-CGO_ENABLED=0 go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...  # after .templ edits
-CGO_ENABLED=0 go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate     # after queries/*.sql or schema.sql edits
-CGO_ENABLED=0 go test ./...
-CGO_ENABLED=1 CC=clang go test -race ./...   # -race needs cgo; no gcc here
-CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go build ./cmd/quackster
-CGO_ENABLED=0 golangci-lint run        # config in .golangci.yml
-CGO_ENABLED=0 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-node --test internal/web/static/*.test.js
+nix develop        # go, templ, sqlc, golangci-lint, node, just, treefmt
+just ci            # regenerate, format-check, lint, vet, test, node, build
+just gen           # templ generate && sqlc generate after a .templ or .sql edit
+just fmt           # treefmt: gofmt, nixfmt, statix, deadnix
+
+nix fmt            # the same formatter, without entering the shell
+nix flake check    # the formatter in --fail-on-change mode
 ```
+
+`just gen-check` regenerates and then fails when the committed output moved, so
+a `.templ` or `queries/*.sql` edit that never got regenerated cannot land.
+
+Outside Nix, the versions above also run as
+`go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...` and
+`go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`; config is
+`sqlc.yaml`, queries are in `internal/party/queries/`.
 
 The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 `TestMain`), so anything that starts a loop must close it when the test ends.
