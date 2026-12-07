@@ -586,7 +586,9 @@ button.lyric-badge.missing:hover {
 
 .lyric-viewport {
 	position: relative;
-	width: min(64rem, 92vw);
+	/* The full padded width: an active line is never wrapped, so a long one
+	   needs the room rather than a smaller size. */
+	width: 100%;
 	height: min(54vh, 34rem);
 	overflow: hidden;
 	-webkit-mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
@@ -609,6 +611,10 @@ button.lyric-badge.missing:hover {
 	font-weight: 650;
 	font-size: clamp(1rem, 1.9vw, 1.8rem);
 	line-height: 1.22;
+	/* One row, always. A line that wrapped would re-wrap when it grows, so the
+	   track gives it width instead; anything past the screen is clipped at the
+	   viewport edge rather than pushed onto a second row. */
+	white-space: nowrap;
 	opacity: 0.55;
 	/* Slow fade out of the accent; the active rule fades in quickly. The size
 	   change is animated too; the stage script follows it frame by frame. */
@@ -620,7 +626,6 @@ button.lyric-badge.missing:hover {
 	font-weight: 800;
 	font-size: clamp(1.6rem, 3.6vw, 3.2rem);
 	opacity: 1;
-	text-wrap: balance;
 	transition: color 320ms ease, opacity 320ms ease, font-size 300ms ease;
 }
 
@@ -637,22 +642,6 @@ button.lyric-badge.missing:hover {
 
 .lyric-line {
 	margin: 0;
-}
-
-/* Measuring line: same type as the active line, off screen, one row. */
-.measure-active {
-	position: absolute;
-	left: -10000px;
-	top: 0;
-	white-space: nowrap;
-	font-weight: 800;
-	font-size: clamp(1.6rem, 3.6vw, 3.2rem);
-}
-
-/* Lines that would wrap at the active size keep one size in both states. */
-.lyric-block.no-grow,
-.lyric-block.no-grow.active {
-	font-size: clamp(1rem, 1.9vw, 1.8rem);
 }
 
 .lyric-block.active .word {

@@ -86,8 +86,11 @@ no-cache`: ES modules import each other by relative path, so a `?v=` query on th
 - **Provider _plain_ lyrics advance by line too**; the cursor path must not require
   `lyric_text` (only pasted text sets that column).
 - **The stage never keeps the previous song's lyrics** on a `play_id` change.
-- **Long lines keep one size** (`no-grow`): growing a line that would wrap makes it
-  re-wrap mid-animation.
+- **Long lines never wrap.** The lyric track takes the full padded width and every
+  block is `white-space: nowrap`: growing a line that wraps would re-wrap it
+  mid-animation, so the wrap is prevented by giving the line width instead of by
+  freezing its font size. A line longer than the screen at the active size is
+  clipped at the viewport edge, never wrapped onto a second row.
 - **Ring slots that have been passed stay in the flow, invisible**, or removing them
   shifts every line above in one frame.
 - **The party revision counter outlives the party row** (`revision` table). Ending a

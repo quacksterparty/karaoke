@@ -4,13 +4,7 @@
 
 import { el } from "./dom.js";
 import { blocks } from "./lyrics.js";
-import {
-  blockEl,
-  markWrappingLines,
-  placeholder,
-  ringSlot,
-  shell,
-} from "./stage-render.js";
+import { blockEl, placeholder, ringSlot, shell } from "./stage-render.js";
 
 /** @typedef {import("./lyric-types.js").Payload} LyricPayload */
 
@@ -95,7 +89,6 @@ export function buildLyrics(lyrics, ui, relayout) {
       );
     }
   });
-  markWrappingLines(ui);
 }
 
 export function isManual() {

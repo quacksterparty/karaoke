@@ -1,6 +1,6 @@
-// Stage DOM: builds the shell, the idle screen and the song footer, and
-// measures the lyric blocks. Nothing here polls, animates or decides what to
-// draw — stage.js dispatches, stage-track.js places the track.
+// Stage DOM: builds the shell, the idle screen and the song footer. Nothing
+// here polls, animates or decides what to draw — stage.js dispatches,
+// stage-track.js places the track.
 
 import { accentFrom } from "./accent.js";
 import { el } from "./dom.js";
@@ -42,8 +42,6 @@ export function shell(root) {
   const time = el("p", "stage-time muted small");
   footer.append(cover, meta, progress, time, nextRow);
 
-  const measure = el("span", "measure-active");
-  viewport.append(measure);
   const qr = createQR();
   const logo = el("img", "stage-logo");
   logo.src = "/static/duck.svg";
@@ -55,7 +53,6 @@ export function shell(root) {
     body,
     viewport,
     track,
-    measure,
     footer,
     cover,
     meta,
@@ -223,23 +220,6 @@ export function placeholder(lyrics) {
     return "No lyrics for this one. Sing it from memory.";
   if (status === "lookup_failed") return "Lyrics lookup failed.";
   return "";
-}
-
-// markWrappingLines pins the size of lines that would re-wrap at the active
-// size, so a line never turns into two rows while it grows.
-/** @param {ReturnType<typeof shell>} ui */
-export function markWrappingLines(ui) {
-  const width = ui.track.clientWidth;
-  for (const node of ui.track.children) {
-    if (
-      !node.classList.contains("lyric-block") ||
-      node.classList.contains("placeholder")
-    )
-      continue;
-    ui.measure.textContent = node.innerText.replace(/\n/g, " ");
-    if (ui.measure.offsetWidth > width) node.classList.add("no-grow");
-  }
-  ui.measure.textContent = "";
 }
 
 function cssURL(url) {
