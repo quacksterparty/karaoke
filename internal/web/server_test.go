@@ -581,7 +581,7 @@ func TestStageStateAndSince(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("stage state: %d", res.StatusCode)
 	}
-	var state stageState
+	var state StageState
 	if err := json.Unmarshal([]byte(body), &state); err != nil {
 		t.Fatalf("state json: %v", err)
 	}
@@ -597,7 +597,7 @@ func TestStageStateAndSince(t *testing.T) {
 
 	// With a matching since, the unchanged lyrics are not resent.
 	_, body = h.get(host, fmt.Sprintf("/stage/state?since=%d", state.LyricsRevision))
-	var again stageState
+	var again StageState
 	if err := json.Unmarshal([]byte(body), &again); err != nil {
 		t.Fatal(err)
 	}

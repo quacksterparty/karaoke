@@ -3,10 +3,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Every tool here comes from the flake devshell; this file only orders them.
 export CGO_ENABLED := "0"
 
-# Regenerate the templ pages and the sqlc query layer.
+# Regenerate the templ pages, the sqlc query layer and the browser payload types.
 gen:
     templ generate ./...
     sqlc generate
+    tygo generate
 
 # Format Go and Nix: gofmt, nixfmt, statix, deadnix.
 fmt:
@@ -28,6 +29,11 @@ test:
 node:
     node --test internal/web/static/*.test.js
 
+# Type-check the browser scripts against the generated payload types. No emit:
+# the served assets stay plain .js.
+check-js:
+    tsc -p tsconfig.json
+
 build:
     go build ./cmd/quackster
 
@@ -39,11 +45,11 @@ vuln:
 gen-check: gen
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -n "$(git status --porcelain -- internal/party/partydb 'internal/web/*_templ.go')" ]; then
+    if [ -n "$(git status --porcelain -- internal/party/partydb 'internal/web/*_templ.go' 'internal/web/static/*-types.ts')" ]; then
         echo "generated code is stale; run 'just gen' and commit the result" >&2
         exit 1
     fi
 
 # What CI runs, cheapest failure first.
-ci: gen-check fmt-check lint vet test node build
+ci: gen-check fmt-check lint vet test node check-js build
     @echo "ci: ok"

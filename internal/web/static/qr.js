@@ -94,6 +94,7 @@ export function createQR() {
     box,
     dragging: () => dragging,
     // update shows the server's placement unless the host is mid-drag.
+    /** @param {import("./stage-types.js").StageState} state */
     update(state) {
       if (!state.qr) {
         box.hidden = true;

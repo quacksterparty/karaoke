@@ -17,6 +17,9 @@ import {
 import { createQR } from "./qr.js";
 import { apply, position, state } from "./stage-state.js";
 
+/** @typedef {import("./stage-types.js").StageState} StageState */
+/** @typedef {import("./lyric-types.js").Payload} LyricPayload */
+
 const root = document.getElementById("stage");
 const stateURL = root.dataset.stateUrl;
 const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -56,6 +59,9 @@ const view = {
   targetY: 0,
   animating: false,
 };
+
+// lastFrameAt paces the follow animation; 0 means the next frame starts fresh.
+let lastFrameAt = 0;
 
 function shell() {
   root.innerHTML = "";
@@ -139,6 +145,10 @@ function wake() {
 
 // paint draws what apply invalidated. Between polls only tick touches the page,
 // so a state refresh never rebuilds a slide that is already moving.
+/**
+ * @param {StageState} payload
+ * @param {string[]} dirty
+ */
 function paint(payload, dirty) {
   if (state.mode === "idle") {
     if (dirty.includes("idle")) paintIdle(payload);
@@ -155,12 +165,13 @@ function paint(payload, dirty) {
 }
 
 // paintIdle draws the join screen: the brand, the invite QR and the queue.
+/** @param {StageState} payload */
 function paintIdle(payload) {
   view.ui = shell();
   view.shownIndex = null;
   view.ui.footer.hidden = true;
   view.ui.logo.hidden = true;
-  const idle = payload.idle || {};
+  const idle = payload.idle;
   const box = el("div", "idle");
   const brand = el("h1", "brand");
   const duck = el("img", "brand-duck");
@@ -169,7 +180,7 @@ function paintIdle(payload) {
   brand.append(duck, "Quackster ", el("span", "brand-suffix", "Karaoke"));
   box.append(brand);
   // The idle brand already carries the duck; the corner mark stays for the song.
-  if (idle.qr) {
+  if (idle && idle.qr) {
     const img = el("img", "qr");
     img.src = idle.qr;
     img.alt = "Invite QR code";
@@ -180,7 +191,8 @@ function paintIdle(payload) {
     img.height = px;
     box.append(img);
   }
-  if (idle.join_url) box.append(el("p", "invite", idle.join_url));
+  if (idle && idle.join_url)
+    box.append(el("p", "invite", idle.join_url));
   box.append(el("p", "eyebrow", "Scan to add a song"));
   if (payload.output) box.append(el("p", "muted small", payload.output));
   const queue = el("div", "idle-queue");
@@ -205,6 +217,10 @@ function paintIdle(payload) {
 }
 
 // paintTrack draws the current song into the shell paint chose.
+/**
+ * @param {StageState} payload
+ * @param {boolean} relayout
+ */
 function paintTrack(payload, relayout) {
   const ui = view.ui;
   const track = payload.track;
@@ -233,6 +249,10 @@ function paintTrack(payload, relayout) {
 }
 
 // paintNext shows the coming song under the current one, with its cover.
+/**
+ * @param {ReturnType<typeof shell>} ui
+ * @param {StageState} payload
+ */
 function paintNext(ui, payload) {
   const queue = payload.queue || [];
   const index = queue.findIndex((item) => item.current);
@@ -256,6 +276,11 @@ function paintNext(ui, payload) {
 
 // buildLyrics lays out blocks and countdown slots once per song or lyric
 // change; after that line changes move the track.
+/**
+ * @param {LyricPayload | null} lyrics
+ * @param {ReturnType<typeof shell>} ui
+ * @param {boolean} relayout
+ */
 function buildLyrics(lyrics, ui, relayout) {
   const blockList = Array.isArray(lyrics && lyrics.lines) ? lyrics.lines : [];
   view.blocks = blocks(blockList);
@@ -398,7 +423,7 @@ function layout(index) {
   }
   if (!view.animating) {
     view.animating = true;
-    step.last = 0;
+    lastFrameAt = 0;
     requestAnimationFrame(step);
   }
 }
@@ -433,8 +458,8 @@ function applyY() {
 
 // step eases the track toward the aim, re-aiming while the size transition runs.
 function step(now) {
-  const dt = step.last ? Math.min(FOLLOW_MAX_STEP_MS, now - step.last) : 16;
-  step.last = now;
+  const dt = lastFrameAt ? Math.min(FOLLOW_MAX_STEP_MS, now - lastFrameAt) : 16;
+  lastFrameAt = now;
   if (performance.now() < view.layoutUntil && view.shownIndex !== null)
     view.targetY = aimY(view.shownIndex);
   const k = 1 - Math.exp(-dt / FOLLOW_TAU_MS);
@@ -446,7 +471,7 @@ function step(now) {
     view.currentY = view.targetY;
     applyY();
     view.animating = false;
-    step.last = 0;
+    lastFrameAt = 0;
     return;
   }
   applyY();

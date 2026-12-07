@@ -3,6 +3,7 @@ import { subscribe } from "./events.js";
 // Push pages. The fragments already know how to refresh themselves from their
 // own URLs, so a pushed revision just re-runs them; their slow poll keeps the
 // page current when the stream cannot connect.
+/** @type {HTMLElement | null} */
 const page = document.querySelector("[data-events-kind]");
 if (page && window.htmx) {
   subscribe(page.dataset.eventsKind, page.dataset.eventsSince, () => {
@@ -28,7 +29,10 @@ document.addEventListener(
 const toastLifetime = 4000;
 
 function drainToasts() {
-  for (const toast of document.querySelectorAll("#toasts .toast:not([data-live])")) {
+  const toasts = /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#toasts .toast:not([data-live])")
+  );
+  for (const toast of toasts) {
     toast.dataset.live = "1";
     setTimeout(() => toast.classList.add("out"), toastLifetime - 200);
     setTimeout(() => toast.remove(), toastLifetime);
@@ -85,7 +89,7 @@ syncNag();
 
 // Adding a song empties the search, so the next one starts from a blank box.
 document.body.addEventListener("song-added", () => {
-  const q = document.getElementById("q");
+  const q = /** @type {HTMLInputElement | null} */ (document.getElementById("q"));
   if (q) q.value = "";
   const results = document.getElementById("results");
   if (results) results.replaceChildren();
@@ -101,20 +105,35 @@ document.addEventListener("click", (event) => {
 });
 
 // One dialog pastes lyrics for whichever queued song asked for them.
-const lyricsDialog = document.getElementById("lyrics-dialog");
+const lyricsDialog = /** @type {HTMLDialogElement | null} */ (
+  document.getElementById("lyrics-dialog")
+);
 if (lyricsDialog) {
-  const form = lyricsDialog.querySelector("form");
+  const form = /** @type {HTMLFormElement} */ (
+    lyricsDialog.querySelector("form")
+  );
+  const entry = /** @type {HTMLInputElement} */ (
+    form.elements.namedItem("entry")
+  );
+  const text = /** @type {HTMLTextAreaElement} */ (
+    form.elements.namedItem("text")
+  );
+  const genius = /** @type {HTMLAnchorElement} */ (
+    lyricsDialog.querySelector("[data-lyrics-genius]")
+  );
 
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
-    const add = event.target.closest("[data-lyrics-add]");
+    const add = /** @type {HTMLElement | null} */ (
+      event.target.closest("[data-lyrics-add]")
+    );
     if (add) {
-      form.elements.entry.value = add.dataset.entry;
+      entry.value = add.dataset.entry;
       lyricsDialog.querySelector("[data-lyrics-song]").textContent = add.dataset.song;
-      lyricsDialog.querySelector("[data-lyrics-genius]").href = add.dataset.genius;
-      form.elements.text.value = "";
+      genius.href = add.dataset.genius;
+      text.value = "";
       lyricsDialog.showModal();
-      form.elements.text.focus();
+      text.focus();
       return;
     }
     if (event.target.closest("[data-dialog-close]")) lyricsDialog.close();

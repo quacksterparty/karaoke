@@ -47,11 +47,7 @@ func (h *harness) sse(c *http.Client, path string) *sseStream {
 			if !strings.HasPrefix(line, "data: ") {
 				continue // "event: change" and the heartbeat comment
 			}
-			var event struct {
-				Kind     string `json:"kind"`
-				Revision int64  `json:"revision"`
-				PlayID   int64  `json:"play_id"`
-			}
+			var event Event
 			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil {
 				return
 			}
@@ -206,7 +202,7 @@ func TestEndPartyReachesTheStage(t *testing.T) {
 	h.post(host, "/host/play", nil)
 
 	_, body := h.get(host, "/stage/state")
-	var before stageState
+	var before StageState
 	if err := json.Unmarshal([]byte(body), &before); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +213,7 @@ func TestEndPartyReachesTheStage(t *testing.T) {
 		t.Fatalf("end party: %d", res.StatusCode)
 	}
 	_, body = h.get(host, "/stage/state")
-	var after stageState
+	var after StageState
 	if err := json.Unmarshal([]byte(body), &after); err != nil {
 		t.Fatal(err)
 	}

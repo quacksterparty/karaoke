@@ -13,9 +13,12 @@ import (
 	"quackster/internal/party"
 )
 
-// stageState is the JSON contract the stage renderer polls. Lyrics are resent
+// StageState is the JSON contract the stage renderer polls. Lyrics are resent
 // only when their revision changed since the renderer's last poll.
-type stageState struct {
+//
+// Exported so tygo can generate the matching TypeScript in
+// static/stage-types.ts; keep the json tags and that file in step via 'just gen'.
+type StageState struct {
 	Revision       int64           `json:"revision"`
 	PlayID         int64           `json:"play_id"`
 	State          string          `json:"state"`
@@ -27,22 +30,22 @@ type stageState struct {
 	QRX            int             `json:"qr_x"`
 	QRY            int             `json:"qr_y"`
 	QRSize         int             `json:"qr_size"`
-	Idle           *idleState      `json:"idle,omitempty"`
-	Track          *trackState     `json:"track,omitempty"`
+	Idle           *IdleState      `json:"idle,omitempty"`
+	Track          *TrackState     `json:"track,omitempty"`
 	LyricsRevision int64           `json:"lyrics_revision"`
 	Lyrics         *lyrics.Payload `json:"lyrics,omitempty"`
 	Manual         bool            `json:"manual"`
 	Cursor         int             `json:"cursor"`
 	CursorRevision int64           `json:"cursor_revision"`
-	Queue          []queueState    `json:"queue"`
+	Queue          []QueueState    `json:"queue"`
 }
 
-type idleState struct {
+type IdleState struct {
 	JoinURL string `json:"join_url"`
 	QR      string `json:"qr"`
 }
 
-type trackState struct {
+type TrackState struct {
 	Title      string `json:"title"`
 	Artist     string `json:"artist"`
 	Requester  string `json:"requester"`
@@ -50,7 +53,7 @@ type trackState struct {
 	CoverURL   string `json:"cover_url,omitempty"`
 }
 
-type queueState struct {
+type QueueState struct {
 	Name     string `json:"name"`
 	Title    string `json:"title"`
 	Artist   string `json:"artist"`
@@ -69,7 +72,7 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		// The counter survives the party row: a stage that was showing the last
 		// song still has an older revision and drops back to idle.
-		s.writeJSON(w, stageState{Revision: s.store.Revision(r.Context()), State: party.StateIdle, Output: s.outputName()})
+		s.writeJSON(w, StageState{Revision: s.store.Revision(r.Context()), State: party.StateIdle, Output: s.outputName()})
 		return
 	}
 	// Six short reads per 500 ms poll. One room, one SQLite connection: the
@@ -91,15 +94,15 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	state := stageState{
+	state := StageState{
 		Revision: p.Revision,
 		PlayID:   p.ActivePlay,
 		State:    p.State,
 		Output:   s.outputName(),
-		Queue:    make([]queueState, 0, len(queue)),
+		Queue:    make([]QueueState, 0, len(queue)),
 	}
 	for i, e := range queue {
-		state.Queue = append(state.Queue, queueState{
+		state.Queue = append(state.Queue, QueueState{
 			Name:     e.GuestName,
 			Title:    e.Title,
 			Artist:   e.Artist,
@@ -111,12 +114,12 @@ func (s *Server) stageState(w http.ResponseWriter, r *http.Request) {
 	}
 	if cur == nil {
 		join := s.joinURL(p)
-		state.Idle = &idleState{JoinURL: join, QR: s.qr(join)}
+		state.Idle = &IdleState{JoinURL: join, QR: s.qr(join)}
 		s.writeJSON(w, state)
 		return
 	}
 
-	state.Track = &trackState{
+	state.Track = &TrackState{
 		Title: cur.Title, Artist: cur.Artist, Requester: cur.GuestName,
 		DurationMs: cur.DurationMs, CoverURL: cur.CoverURL,
 	}

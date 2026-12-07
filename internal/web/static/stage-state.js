@@ -38,6 +38,11 @@ export function position(now) {
 // apply folds one payload into state and returns the parts of the page it
 // invalidated (any of "idle", "song", "lyrics"), or null when that revision is
 // already on screen. It draws nothing: paint is the only drawer.
+/**
+ * @param {import("./stage-types.js").StageState} payload
+ * @param {number} now
+ * @returns {string[] | null}
+ */
 export function apply(payload, now) {
   if (payload.revision < state.lastRevision) return null;
   state.lastRevision = payload.revision;

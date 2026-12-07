@@ -12,6 +12,8 @@ pkgs.mkShell {
     sqlc
     golangci-lint
     nodejs_24
+    typescript
+    tygo
     just
     git
     treefmt
