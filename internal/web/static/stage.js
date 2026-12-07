@@ -76,7 +76,10 @@ function paintIdle(payload) {
   view.shownIndex = null;
   view.ui.footer.hidden = true;
   view.ui.logo.hidden = true;
-  view.ui.viewport.append(idleBox(payload));
+  // The lyric viewport fades and clips its edges for the lyric track; the join
+  // screen gets the full body instead, or its title fades out at the top.
+  view.ui.viewport.hidden = true;
+  view.ui.body.append(idleBox(payload));
 }
 
 /**

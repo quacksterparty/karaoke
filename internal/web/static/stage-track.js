@@ -10,17 +10,10 @@ import { blockEl, placeholder, ringSlot, shell } from "./stage-render.js";
 
 // The active lyric sits below the visual centre so the coming lines have room.
 const ANCHOR_RATIO = 0.64;
-// Easing toward the aim: a short time constant keeps the line change visibly
-// animated without lagging behind the growing type.
-const FOLLOW_TAU_MS = 160;
-const FOLLOW_SNAP_PX = 0.4;
-const FOLLOW_MAX_STEP_MS = 48;
 
-const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-// view is the track's own state: the layout it derives from the lyrics, the DOM
-// drawn into, and how far the slide has got. The payload lives in
-// stage-state.js, so apply() and paint() cannot both own the same field.
+// view is the track's own state: the layout it derives from the lyrics and the
+// DOM drawn into. The payload lives in stage-state.js, so apply() and paint()
+// cannot both own the same field.
 export const view = {
   // layout: derived once per song or lyric change, then only moved.
   blocks: [],
@@ -28,18 +21,14 @@ export const view = {
   childOfBlock: [],
   ringSlots: [],
 
-  // paint: the DOM drawn into, the line on screen (null before the first paint)
-  // and how far the slide has got.
+  // paint: the DOM drawn into, the line on screen and the aim last written.
+  // currentY is null before the first paint of a song, when the track is placed
+  // rather than slid into place.
   ui: null,
   shownIndex: null,
-  layoutUntil: 0,
   currentY: null,
   targetY: 0,
-  animating: false,
 };
-
-// lastFrameAt paces the follow animation; 0 means the next frame starts fresh.
-let lastFrameAt = 0;
 
 // buildLyrics lays out blocks and countdown slots once per song or lyric
 // change; after that line changes move the track.
@@ -84,9 +73,7 @@ export function buildLyrics(lyrics, ui, relayout) {
     if (next && block.end > 0 && next.start - block.end >= 2) {
       // The ring shows while the line before it is on screen, so the room sees
       // it arrive instead of it appearing out of nowhere.
-      view.ringSlots.push(
-        ringSlot(ui, block.end, next.start, block.start, i),
-      );
+      view.ringSlots.push(ringSlot(ui, block.end, next.start, block.start, i));
     }
   });
 }
@@ -95,21 +82,20 @@ export function isManual() {
   return view.manualLines.length > 0;
 }
 
-// layout aims the track at the active child. The follow animation eases toward
-// that aim, so a line change slides instead of snapping; while the type grows
-// the aim keeps moving and the animation stays with it.
+// layout aims the track at the active child. app.css transitions the transform,
+// so a line change slides instead of snapping; the first paint of a song is
+// placed, because there is nothing to slide from.
 /** @param {number | null} index */
 export function layout(index) {
+  const track = view.ui.track;
+  const place = view.currentY === null;
   view.targetY = aimY(index);
-  if (reduced || view.currentY === null) {
-    view.currentY = view.targetY;
-    applyY();
-    return;
-  }
-  if (!view.animating) {
-    view.animating = true;
-    lastFrameAt = 0;
-    requestAnimationFrame(step);
+  view.currentY = view.targetY;
+  if (place) track.style.transition = "none";
+  applyY();
+  if (place) {
+    void track.offsetHeight; // commit the placement before easing comes back
+    track.style.transition = "";
   }
 }
 
@@ -140,27 +126,4 @@ function aimY(index) {
 
 function applyY() {
   view.ui.track.style.transform = `translateY(${view.currentY.toFixed(2)}px)`;
-}
-
-// step eases the track toward the aim, re-aiming while the size transition runs.
-/** @param {number} now */
-function step(now) {
-  const dt = lastFrameAt ? Math.min(FOLLOW_MAX_STEP_MS, now - lastFrameAt) : 16;
-  lastFrameAt = now;
-  if (performance.now() < view.layoutUntil && view.shownIndex !== null)
-    view.targetY = aimY(view.shownIndex);
-  const k = 1 - Math.exp(-dt / FOLLOW_TAU_MS);
-  view.currentY += (view.targetY - view.currentY) * k;
-  if (
-    Math.abs(view.targetY - view.currentY) < FOLLOW_SNAP_PX &&
-    performance.now() >= view.layoutUntil
-  ) {
-    view.currentY = view.targetY;
-    applyY();
-    view.animating = false;
-    lastFrameAt = 0;
-    return;
-  }
-  applyY();
-  requestAnimationFrame(step);
 }

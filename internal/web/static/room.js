@@ -91,6 +91,10 @@ document.addEventListener("click", (event) => {
   paintToggle();
 });
 
-const now = document.getElementById("now");
-if (now) now.addEventListener("htmx:afterSwap", init);
+// Every swap that redraws the lyrics re-anchors the ticker: the room's card and
+// the copy the host dashboard shows are the same component.
+document.body.addEventListener("htmx:afterSwap", (event) => {
+  const target = event.target;
+  if (target instanceof Element && target.closest("#now, #host-live")) init();
+});
 init();

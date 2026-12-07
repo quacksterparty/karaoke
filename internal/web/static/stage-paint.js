@@ -6,11 +6,6 @@ import { frame } from "./stage-frame.js";
 import { position, state } from "./stage-state.js";
 import { layout, view } from "./stage-track.js";
 
-// The active line grows while the others shrink, so the centering target moves
-// for the length of that transition; the frame loop follows it. This matches
-// the lyric size transition in app.css.
-const SIZE_ANIMATION_MS = 360;
-
 export function tick() {
   if (state.mode !== "track") return;
   const now = performance.now();
@@ -19,7 +14,6 @@ export function tick() {
   if (f.index !== view.shownIndex) {
     applyClasses(f.index);
     view.shownIndex = f.index;
-    view.layoutUntil = now + SIZE_ANIMATION_MS;
     layout(f.index);
   }
   applyWords(f.index, f.words);
