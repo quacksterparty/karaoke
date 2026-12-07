@@ -10,6 +10,9 @@
 	--muted: #94a3b8;
 	--accent: #818cf8;
 	--danger: #f87171;
+	/* Queue lyric states: synced, plain, and none to fix. */
+	--synced: #4ade80;
+	--plain: #fb923c;
 	--radius: 16px;
 }
 
@@ -125,6 +128,13 @@ h2 {
 	background: var(--surface-2);
 }
 
+/* The now card is a shade lighter, which makes a ghost border the same colour
+   as the card behind it: lift the border so Hide lyrics and Paste lyrics stay
+   visible. */
+.card.now button.ghost {
+	border-color: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+
 .stack {
 	display: flex;
 	flex-direction: column;
@@ -136,7 +146,8 @@ label {
 	font-size: 0.9rem;
 }
 
-input {
+input,
+textarea {
 	width: 100%;
 	padding: 0.8rem 0.9rem;
 	font: inherit;
@@ -146,7 +157,12 @@ input {
 	border-radius: 12px;
 }
 
+textarea {
+	resize: vertical;
+}
+
 input:focus-visible,
+textarea:focus-visible,
 button:focus-visible,
 a:focus-visible {
 	outline: 2px solid var(--accent);
@@ -267,6 +283,96 @@ button.small {
 	align-self: flex-start;
 }
 
+/* Search results float under the input: the queue below must not jump on every
+   keystroke. The panel has its own surface because it covers the queue. */
+.search-box {
+	position: relative;
+}
+
+#results {
+	position: absolute;
+	top: calc(100% + 0.35rem);
+	left: 0;
+	right: 0;
+	z-index: 30;
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	padding: 0.4rem;
+	max-height: 60vh;
+	overflow-y: auto;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+#results:empty {
+	display: none;
+}
+
+#results .muted,
+#results .error {
+	margin: 0;
+	padding: 0.4rem 0.5rem;
+}
+
+/* Queue lyric state: synced, plain, or a button to paste them yourself. */
+.lyric-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 auto;
+	width: 2rem;
+	height: 2rem;
+	padding: 0;
+	min-height: 0;
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.06);
+	color: var(--muted);
+}
+
+.lyric-badge .icon {
+	width: 1.1rem;
+	height: 1.1rem;
+}
+
+.lyric-badge.synced {
+	color: var(--synced);
+}
+
+.lyric-badge.plain {
+	color: var(--plain);
+}
+
+/* Missing lyrics are the one state to act on, so it carries the alert colour. */
+.lyric-badge.missing {
+	color: var(--danger);
+}
+
+button.lyric-badge.missing {
+	border: 1px dashed var(--danger);
+	background: transparent;
+}
+
+button.lyric-badge.missing:hover {
+	background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+/* One paste form for a queued song; live.js fills and opens it. */
+.dialog {
+	width: min(30rem, calc(100vw - 2rem));
+	padding: 1rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--text);
+}
+
+.dialog::backdrop {
+	background: rgba(9, 7, 8, 0.7);
+}
+
 .entry .thumb {
 	width: 40px;
 	height: 40px;
@@ -303,6 +409,14 @@ button.small {
 	pointer-events: none;
 }
 
+/* Actions append their toast here, so it needs the column as well. */
+#toasts {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	align-items: flex-end;
+}
+
 .toast {
 	margin: 0;
 	max-width: min(22rem, calc(100vw - 2rem));
@@ -329,6 +443,38 @@ button.small {
 	from {
 		opacity: 0;
 		transform: translateY(8px);
+	}
+}
+
+/* The nag sits last in the toast column, so the transient toasts stack above it
+   and never cover it. Tapping its text points the queue at the songs it names. */
+.lyrics-nag {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	border-left-color: var(--plain);
+}
+
+.nag-go {
+	padding: 0;
+	min-height: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font-size: 0.85rem;
+	font-weight: 500;
+	text-align: left;
+}
+
+/* The queue row the nag points at, for as long as the pulse lasts. */
+.entry.spotlight {
+	outline: 2px solid var(--danger);
+	animation: spotlight 1.2s ease-in-out 2;
+}
+
+@keyframes spotlight {
+	50% {
+		outline-color: transparent;
 	}
 }
 

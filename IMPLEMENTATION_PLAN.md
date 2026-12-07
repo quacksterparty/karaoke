@@ -46,7 +46,7 @@ CGO_ENABLED=0 go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 CC=clang go test -race ./...      # no gcc here; clang works
 CGO_ENABLED=0 go vet ./...
-node --test internal/web/static/lyrics.test.js internal/web/static/events.test.js
+node --test internal/web/static/*.test.js
 ```
 
 Config: `PUBLIC_URL`, `LISTEN_ADDR`, `DATA_DIR`, `HOST_SECRET`, `MA_URL`, `MA_TOKEN`,
@@ -113,8 +113,8 @@ no-cache`: ES modules import each other by relative path, so a `?v=` query on th
    the room, QR placement, and the colour fade can only be judged there.
 2. **Token storage** on the party machine (currently an env file) and the MA player's
    lifetime (a browser tab that can sleep).
-3. **Stage DOM has no automated test** — the pure timing functions do (`node --test`),
-   the renderer is checked by hand in a browser.
+3. **Stage DOM has no automated test** — the state reducer and the pure timing
+   functions do (`node --test`), the renderer is checked by hand in a browser.
 4. One room per process; no multi-tenant assumptions.
 
 ## What done looks like

@@ -26,7 +26,13 @@ templ page(title string) {
 		</head>
 		<body>
 			{ children... }
-			<div id="toasts" class="toasts" aria-live="polite"></div>
+			<!-- Two kinds of notice share this column: the transient toasts, which
+			     actions append into #toasts, and the lyrics nag, which the queue
+			     fragment swaps in out of band and which stays until dismissed. -->
+			<div class="toasts" aria-live="polite">
+				<div id="toasts"></div>
+				<div id="lyrics-nag"></div>
+			</div>
 		</body>
 	</html>
 }
@@ -63,6 +69,12 @@ templ icon(name string) {
 				<rect x="14" y="3" width="7" height="7" rx="1"/>
 				<rect x="3" y="14" width="7" height="7" rx="1"/>
 				<path d="M14 14h3v3M21 14v3M18 21h3"/>
+			case "text":
+				<path d="M4 6h16M4 12h16M4 18h10"/>
+			case "wave":
+				<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>
+			case "plus":
+				<path d="M12 5v14M5 12h14"/>
 		}
 	</svg>
 }
@@ -109,17 +121,20 @@ templ roomPage(d roomData) {
 			</div>
 			<section class="card">
 				<label class="eyebrow" for="q">@icon("search") Find a song</label>
-				<input id="q" type="search" name="q" placeholder="Title or artist" autocomplete="off"
-					hx-get="/room/search" hx-trigger="input changed delay:350ms" hx-target="#results" hx-swap="innerHTML"/>
-				<div id="results"></div>
+				<div class="search-box">
+					<input id="q" type="search" name="q" placeholder="Title or artist" autocomplete="off"
+						hx-get="/room/search" hx-trigger="input changed delay:350ms" hx-target="#results" hx-swap="innerHTML"/>
+					<div id="results"></div>
+				</div>
 			</section>
 			<section class="card">
 				<p class="eyebrow">@icon("list") Queue</p>
-				<div id="queue" hx-get="/room/queue" hx-trigger="every 12s, queue-updated from:body" hx-swap="innerHTML">
+				<div id="queue" hx-get="/room/queue" hx-trigger="load, every 12s, queue-updated from:body" hx-swap="innerHTML">
 					@queueList(queueData{Queue: d.Queue, Me: d.Me, Spent: d.Spent})
 				</div>
 			</section>
 		</main>
+		@lyricsDialog()
 	}
 }
 
@@ -157,12 +172,16 @@ templ searchResults(d searchData) {
 }
 
 templ queueList(d queueData) {
+	{{ ids, n := d.myMissingLyrics() }}
+	if d.OOB {
+		@lyricsNag(ids, n)
+	}
 	if len(d.Queue) == 0 {
 		<p class="muted">Queue is empty.</p>
 	} else {
 		<ol class="queue">
 			for _, e := range d.Queue {
-				<li class={ entryClass(e) }>
+				<li class={ entryClass(e) } data-entry-id={ strconv.FormatInt(e.ID, 10) }>
 					<div class="who">{ e.GuestName }</div>
 					if e.CoverURL != "" {
 						<img class="thumb" src={ templpkg.SafeURL(e.CoverURL) } alt="" width="40" height="40" loading="lazy"/>
@@ -171,6 +190,7 @@ templ queueList(d queueData) {
 						<strong>{ e.Title }</strong>
 						<span class="muted">{ e.Artist }</span>
 					</div>
+					@lyricBadge(e, e.GuestID == d.Me)
 					if e.BoostSeq.Valid && e.State == party.EntryWaiting {
 						<span class="pill boost">boosted</span>
 					}
@@ -183,6 +203,75 @@ templ queueList(d queueData) {
 			}
 		</ol>
 	}
+}
+
+// lyricsNag asks the requester to paste lyrics for their own songs, as soon as
+// a lookup says there are none. It arrives out of band so it can sit in the
+// toast column while the queue fragment that renders it is swapped; live.js
+// keeps it dismissed for the same set of songs and scrolls the queue to them.
+templ lyricsNag(ids string, n int) {
+	if n > 0 {
+		<div id="lyrics-nag" hx-swap-oob="true" data-lyrics-nag={ ids }>
+			<div class="toast lyrics-nag">
+				<button type="button" class="nag-go" data-nag-go>No lyrics yet for { strconv.Itoa(n) } of your songs. Tap the red + in the queue to paste them.</button>
+				<button type="button" class="small ghost" data-nag-close>Dismiss</button>
+			</div>
+		</div>
+	} else {
+		<div id="lyrics-nag" hx-swap-oob="true"></div>
+	}
+}
+
+// lyricBadge is a song's lyric state in the queue: synced, plain, or a button
+// that opens the paste dialog. A running lookup and an instrumental show
+// nothing, because there is nothing to do about either.
+templ lyricBadge(e *party.Entry, mine bool) {
+	switch lyricState(e) {
+		case "synced":
+			<span class="lyric-badge synced" title="Synced lyrics">@icon("wave")</span>
+		case "plain":
+			<span class="lyric-badge plain" title="Plain lyrics, one line at a time">@icon("text")</span>
+		case "missing":
+			if mine {
+				@lyricsAdd(e, "")
+			} else {
+				<span class="lyric-badge missing" title="No lyrics yet">@icon("plus")</span>
+			}
+	}
+}
+
+// lyricsAdd opens the paste dialog for one song; live.js reads the data
+// attributes. An empty label makes the icon-only queue badge.
+templ lyricsAdd(e *party.Entry, label string) {
+	<button type="button" class={ lyricsAddClass(label) } data-lyrics-add
+		data-entry={ strconv.FormatInt(e.ID, 10) }
+		data-song={ e.Artist + " · " + e.Title }
+		data-genius={ geniusURL(e) }
+		aria-label={ "Paste lyrics for " + e.Title }>
+		if label == "" {
+			@icon("plus")
+		} else {
+			{ label }
+		}
+	</button>
+}
+
+// lyricsDialog is the one paste form for a queued song: the clicked row fills in
+// the entry and its Genius search, so lyrics can be added before the song plays.
+templ lyricsDialog() {
+	<dialog id="lyrics-dialog" class="dialog">
+		<form hx-post="/room/lyrics/paste" hx-target="#toasts" hx-swap="beforeend" class="stack">
+			<input type="hidden" name="entry" value=""/>
+			<h2 data-lyrics-song>Add lyrics</h2>
+			<p class="muted small">Find the song on Genius, copy the lyrics, then paste them here, one line per row. The room moves through them line by line.</p>
+			<a data-lyrics-genius href="https://genius.com/search" target="_blank" rel="noopener noreferrer">Open Genius</a>
+			<textarea name="text" rows="8" maxlength="32000" placeholder="Paste lyrics, one line per row" required></textarea>
+			<div class="controls">
+				<button type="submit" class="small">Use these lines</button>
+				<button type="button" class="small ghost" data-dialog-close>Cancel</button>
+			</div>
+		</form>
+	</dialog>
 }
 
 templ hostLogin(d hostLoginData) {
@@ -269,6 +358,7 @@ templ hostDashboard(d hostDashData) {
 				}
 			</section>
 		</main>
+		@lyricsDialog()
 	}
 }
 
@@ -310,11 +400,7 @@ templ hostLive(d hostLiveData) {
 					<p class="muted small">Synced lyrics are on the stage.</p>
 				} else if d.Now.Status != lyrics.Instrumental && d.Now.Status != lyrics.LookingUp {
 					<p class="muted small">No timed lyrics for this one.</p>
-					<a class="small" href={ geniusURL(d.Now.Current) } target="_blank" rel="noopener noreferrer">Search Genius</a>
-					<form hx-post="/room/lyrics/paste" hx-target="#toasts" hx-swap="beforeend" class="stack">
-						<textarea name="text" rows="4" maxlength="32000" placeholder="Paste lyrics, one line per row"></textarea>
-						<button type="submit" class="small">Use these lines</button>
-					</form>
+					@lyricsAdd(d.Now.Current, "Paste lyrics")
 				}
 			</section>
 		}
@@ -340,6 +426,7 @@ templ hostQueue(queue []*party.Entry) {
 						<strong>{ e.Title }</strong>
 						<span class="muted">{ e.Artist }</span>
 					</div>
+					@lyricBadge(e, true)
 					if e.BoostSeq.Valid && e.State == party.EntryWaiting {
 						<span class="pill boost">boosted</span>
 					}
@@ -425,11 +512,7 @@ templ nowPlaying(d nowData) {
 				<p class="muted small">Looking up lyrics…</p>
 			} else if d.CanEdit {
 				<p class="muted small">No lyrics found. Paste them and drive the lines from here.</p>
-				<a class="small" href={ geniusURL(d.Current) } target="_blank" rel="noopener noreferrer">Search Genius</a>
-				<form hx-post="/room/lyrics/paste" hx-target="#toasts" hx-swap="beforeend" class="stack">
-					<textarea name="text" rows="4" maxlength="32000" placeholder="Paste lyrics, one line per row"></textarea>
-					<button type="submit" class="small">Use these lines</button>
-				</form>
+				@lyricsAdd(d.Current, "Paste lyrics")
 			}
 			if d.Credit != "" {
 				<p class="muted small">{ d.Credit }</p>

@@ -5,6 +5,7 @@ import (
 	"io"
 	neturl "net/url"
 	"strconv"
+	"strings"
 
 	"quackster/internal/catalog"
 	"quackster/internal/lyrics"
@@ -41,10 +42,26 @@ type queueData struct {
 	Queue []*party.Entry
 	Me    int64
 	Spent bool
+	// OOB marks a fragment response: only it carries the out-of-band lyrics
+	// nag, because the page render would place the same element twice.
+	OOB bool
 }
 
 func (d queueData) Render(ctx context.Context, w io.Writer) error {
 	return queueList(d).Render(ctx, w)
+}
+
+// myMissingLyrics lists the caller's own songs that have no lyrics yet. The ids
+// double as the key the browser remembers a dismissal by, so a song that turns
+// up without lyrics later asks again.
+func (d queueData) myMissingLyrics() (ids string, n int) {
+	var mine []string
+	for _, e := range d.Queue {
+		if e.GuestID == d.Me && lyricState(e) == "missing" {
+			mine = append(mine, strconv.FormatInt(e.ID, 10))
+		}
+	}
+	return strings.Join(mine, ","), len(mine)
 }
 
 type searchData struct {
@@ -192,6 +209,30 @@ func entryClass(e *party.Entry) string {
 		return "entry current"
 	}
 	return "entry"
+}
+
+// lyricState names what the queue shows about a song's lyrics: synced when the
+// stage has timings, plain when only text exists, missing when the requester can
+// still paste them, and blank while the lookup runs or the song is instrumental.
+func lyricState(e *party.Entry) string {
+	switch entryLyrics(e).Status {
+	case lyrics.Timed:
+		return "synced"
+	case lyrics.PlainOnly:
+		return "plain"
+	case lyrics.NotFound, lyrics.LookupFailed:
+		return "missing"
+	}
+	return ""
+}
+
+// lyricsAddClass is the icon-only badge in the queue, or a labelled button in
+// the now cards.
+func lyricsAddClass(label string) string {
+	if label == "" {
+		return "lyric-badge missing"
+	}
+	return "small ghost"
 }
 
 func boostPath(id int64) string { return "/room/requests/" + strconv.FormatInt(id, 10) + "/boost" }

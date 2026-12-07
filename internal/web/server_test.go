@@ -657,9 +657,9 @@ func TestRoomShowsLyrics(t *testing.T) {
 	}
 
 	// Plain lyrics are readable in full, and the requester drives the cursor.
-	res, _ := h.post(ada, "/room/lyrics/paste", url.Values{"text": {"one\ntwo\nthree"}})
-	if res.StatusCode != http.StatusNoContent {
-		t.Fatalf("paste: %d", res.StatusCode)
+	res, body := h.post(ada, "/room/lyrics/paste", url.Values{"text": {"one\ntwo\nthree"}})
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "Lyrics saved for") {
+		t.Fatalf("paste: %d %s", res.StatusCode, body)
 	}
 	_, body = h.get(ada, "/room/now")
 	for _, want := range []string{`class="lyric-line active">one<`, ">two<", ">three<", "Next line"} {
@@ -689,9 +689,9 @@ func TestManualLyricsControl(t *testing.T) {
 		t.Fatalf("attach timed: %v %v", ok, err)
 	}
 	text := "line one\nline two\nline three"
-	res, _ := h.post(ada, "/room/lyrics/paste", url.Values{"text": {text}})
-	if res.StatusCode != http.StatusNoContent {
-		t.Fatalf("paste: %d", res.StatusCode)
+	res, body := h.post(ada, "/room/lyrics/paste", url.Values{"text": {text}})
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "Lyrics saved for") {
+		t.Fatalf("paste: %d %s", res.StatusCode, body)
 	}
 	res, _ = h.post(bob, "/room/lyrics/paste", url.Values{"text": {"hijack"}})
 	if res.StatusCode != http.StatusForbidden {
@@ -728,7 +728,7 @@ func TestManualLyricsControl(t *testing.T) {
 		t.Fatalf("other guest moved the line: %d", res.StatusCode)
 	}
 
-	res, body := h.post(ada, "/room/lyrics/paste", url.Values{"text": {strings.Repeat("x", 40<<10)}})
+	res, body = h.post(ada, "/room/lyrics/paste", url.Values{"text": {strings.Repeat("x", 40<<10)}})
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("oversized paste: %d %s", res.StatusCode, body)
 	}
@@ -836,6 +836,92 @@ func TestQueueCoversAndToasts(t *testing.T) {
 	res, _ = h.post(host, removePath(queue[1].ID), nil)
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("plain remove should still redirect: %d", res.StatusCode)
+	}
+}
+
+// TestLyricsForQueuedSong covers pasting lyrics before a song plays: the queue
+// says which songs have none, and the requester fixes one without waiting for
+// the song that is playing.
+func TestLyricsForQueuedSong(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	host := h.host()
+	ada := h.guest("Ada")
+	bob := h.guest("Bob")
+	entry := h.lyricsTestEntry(ada)
+	p := h.party()
+	if res, body := h.post(ada, "/room/requests", url.Values{"track": {"f4"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("second request: %d %s", res.StatusCode, body)
+	}
+	queue, err := h.store.Queue(t.Context(), p.ID)
+	if err != nil || len(queue) != 2 {
+		t.Fatalf("queue = %v %v", queue, err)
+	}
+	waiting := queue[1]
+	if waiting.State != party.EntryWaiting || waiting.Title != "I Will Survive" {
+		t.Fatalf("second entry = %+v", waiting)
+	}
+
+	// With no lyrics the queue offers the paste button for the requester only.
+	if ok, err := h.store.AttachLyrics(t.Context(), p.ID, waiting.ID, lyrics.NotFound, `{"status":"not_found"}`, ""); err != nil || !ok {
+		t.Fatalf("attach not_found: %v %v", ok, err)
+	}
+	_, body := h.get(ada, "/room/queue")
+	want := fmt.Sprintf(`data-entry="%d"`, waiting.ID)
+	if !strings.Contains(body, want) || !strings.Contains(body, "lyric-badge missing") {
+		t.Fatalf("queue has no paste button for the queued song: %s", body)
+	}
+	_, body = h.get(bob, "/room/queue")
+	if strings.Contains(body, want) {
+		t.Fatalf("another guest was offered the paste button: %s", body)
+	}
+
+	// The requester is told, persistently, that one of their songs has no
+	// lyrics; the nag names the songs so a dismissal can be remembered.
+	_, body = h.get(ada, "/room/queue")
+	if !strings.Contains(body, `data-lyrics-nag="`+fmt.Sprint(waiting.ID)+`"`) ||
+		!strings.Contains(body, "No lyrics yet for 1 of your songs") {
+		t.Fatalf("queue has no missing-lyrics nag: %s", body)
+	}
+	_, body = h.get(bob, "/room/queue")
+	if strings.Contains(body, "data-lyrics-nag") {
+		t.Fatalf("another guest got the nag for a song that is not theirs: %s", body)
+	}
+
+	// Pasting for the queued song does not rewind the line of the song playing.
+	plain := `{"status":"plain_only","plain":"one\ntwo"}`
+	if ok, err := h.store.AttachLyrics(t.Context(), p.ID, entry.ID, lyrics.PlainOnly, plain, ""); err != nil || !ok {
+		t.Fatalf("attach plain: %v %v", ok, err)
+	}
+	if res, _ := h.post(ada, "/room/lyrics/line", url.Values{"play": {"1"}, "dir": {"1"}}); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("next line: %d", res.StatusCode)
+	}
+	res, _ := h.post(bob, "/room/lyrics/paste", url.Values{"entry": {fmt.Sprint(waiting.ID)}, "text": {"hijack"}})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("another guest pasted for a queued song: %d", res.StatusCode)
+	}
+	res, body = h.post(ada, "/room/lyrics/paste", url.Values{"entry": {fmt.Sprint(waiting.ID)}, "text": {"hold on\nstay alive"}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("paste for a queued song: %d %s", res.StatusCode, body)
+	}
+	if line := h.lyricLine(); line != 1 {
+		t.Fatalf("queued paste moved the playing cursor to %d", line)
+	}
+	_, body = h.get(ada, "/room/queue")
+	if !strings.Contains(body, "lyric-badge plain") || strings.Contains(body, "lyric-badge missing") {
+		t.Fatalf("queued song does not show plain lyrics: %s", body)
+	}
+	if strings.Contains(body, "data-lyrics-nag") {
+		t.Fatalf("nag survived the paste: %s", body)
+	}
+
+	// The host may paste for anybody's song; a bad entry id is not a song.
+	res, _ = h.post(host, "/room/lyrics/paste", url.Values{"entry": {"9999"}, "text": {"x\ny"}})
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("paste for an unknown entry: %d", res.StatusCode)
+	}
+	if res, body := h.post(host, "/room/lyrics/paste", url.Values{"entry": {fmt.Sprint(waiting.ID)}, "text": {"one\ntwo"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("host paste for a queued song: %d %s", res.StatusCode, body)
 	}
 }
 

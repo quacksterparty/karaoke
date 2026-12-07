@@ -248,8 +248,31 @@ func (s *Server) lyricsLine(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lyricsPaste(w http.ResponseWriter, r *http.Request) {
-	acc, ok := s.lyricControl(r)
-	if !ok {
+	host := s.hostSession(r)
+	sess, p, guestOK := s.guestSession(r)
+	if !host && !guestOK {
+		http.Error(w, "only the requester or host can add lyrics", http.StatusForbidden)
+		return
+	}
+	if p == nil {
+		p = s.partyOrNil(r.Context())
+	}
+	if p == nil {
+		http.Error(w, "only the requester or host can add lyrics", http.StatusForbidden)
+		return
+	}
+	// An entry id names a song still in the queue; the now cards send none and
+	// mean whatever is playing.
+	entry, err := s.lyricTarget(r, p.ID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if entry == nil || (entry.State != party.EntryWaiting && entry.State != party.EntryCurrent) {
+		s.render(w, r, http.StatusConflict, noticeData{Message: "That song already moved on."})
+		return
+	}
+	if !host && sess.GuestID != entry.GuestID {
 		http.Error(w, "only the requester or host can add lyrics", http.StatusForbidden)
 		return
 	}
@@ -258,12 +281,21 @@ func (s *Server) lyricsPaste(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusBadRequest, noticeData{Message: "Paste lyrics of up to 500 lines and 32 KiB."})
 		return
 	}
-	if err := s.store.PasteLyrics(r.Context(), acc.p.ID, acc.cur.ID, strings.Join(lines, "\n"), len(lines)); err != nil {
+	if err := s.store.PasteLyrics(r.Context(), p.ID, entry.ID, strings.Join(lines, "\n"), len(lines)); err != nil {
 		s.render(w, r, http.StatusConflict, noticeData{Message: "That song already moved on."})
 		return
 	}
-	w.Header().Set("HX-Trigger", "queue-updated")
-	w.WriteHeader(http.StatusNoContent)
+	w.Header().Set("HX-Trigger", "queue-updated, lyrics-saved")
+	s.render(w, r, http.StatusOK, noticeData{OK: true, Message: "Lyrics saved for " + entry.Title + "."})
+}
+
+// lyricTarget is the entry a paste addresses: the one the form named, or the
+// current one when it named none.
+func (s *Server) lyricTarget(r *http.Request, partyID int64) (*party.Entry, error) {
+	if id, err := strconv.ParseInt(r.FormValue("entry"), 10, 64); err == nil && id > 0 {
+		return s.store.Entry(r.Context(), partyID, id)
+	}
+	return s.store.CurrentEntry(r.Context(), partyID)
 }
 
 func (s *Server) roomNow(w http.ResponseWriter, r *http.Request) {

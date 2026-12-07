@@ -388,7 +388,7 @@ func (s *Server) roomQueue(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, r, http.StatusOK, queueData{Queue: queue, Me: sess.GuestID, Spent: sess.BoostSpent})
+	s.render(w, r, http.StatusOK, queueData{Queue: queue, Me: sess.GuestID, Spent: sess.BoostSpent, OOB: true})
 }
 
 func (s *Server) roomSearch(w http.ResponseWriter, r *http.Request) {
@@ -454,7 +454,7 @@ func (s *Server) roomRequest(w http.ResponseWriter, r *http.Request) {
 	// A song queued while nothing was playing starts by itself; with a song
 	// already parked this only nudges the engine, which leaves it alone.
 	s.engine.Wake()
-	w.Header().Set("HX-Trigger", "queue-updated")
+	w.Header().Set("HX-Trigger", "queue-updated, song-added")
 	s.render(w, r, http.StatusOK, noticeData{OK: true, Message: "Added " + track.Title + " to the queue."})
 }
 

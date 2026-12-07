@@ -45,9 +45,9 @@ func (s *Store) AttachLyrics(ctx context.Context, partyID, entryID int64, status
 	return true, nil
 }
 
-// PasteLyrics replaces any provider result with the requester's own text.
-// A later lookup worker cannot overwrite it: AttachLyrics refuses non-empty
-// lyric_text.
+// PasteLyrics stores the requester's own text for any entry of this party: the
+// playing song, or one still in the queue. A later lookup worker cannot
+// overwrite it because AttachLyrics refuses non-empty lyric_text.
 func (s *Store) PasteLyrics(ctx context.Context, partyID, entryID int64, text string, lines int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -65,13 +65,15 @@ func (s *Store) PasteLyrics(ctx context.Context, partyID, entryID int64, text st
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
-	// A fresh cursor, still scoped to this attempt.
+	// A revision bump wakes the open streams; lyrics are re-fetched by the client.
 	if err := s.bumpRevision(ctx, tx, partyID); err != nil {
 		return err
 	}
+	// Only the playing song owns the cursor: a paste for a song still in the
+	// queue must not rewind the room's line.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE party SET lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ?`,
-		partyID); err != nil {
+		`UPDATE party SET lyric_line = 0, cursor_rev = cursor_rev + 1 WHERE id = ? AND current_entry = ?`,
+		partyID, entryID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

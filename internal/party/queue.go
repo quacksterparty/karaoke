@@ -175,6 +175,17 @@ func (s *Store) Queue(ctx context.Context, partyID int64) ([]*Entry, error) {
 	return out, rows.Err()
 }
 
+// Entry reads one entry of this party; a row from another party is not found.
+func (s *Store) Entry(ctx context.Context, partyID, entryID int64) (*Entry, error) {
+	e, err := scanEntry(s.db.QueryRowContext(ctx, `
+		SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id
+		WHERE e.id = ? AND e.party_id = ?`, entryID, partyID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return e, err
+}
+
 func (s *Store) CurrentEntry(ctx context.Context, partyID int64) (*Entry, error) {
 	e, err := scanEntry(s.db.QueryRowContext(ctx, `
 		SELECT `+entryCols+` FROM entry e JOIN guest g ON g.id = e.guest_id

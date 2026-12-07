@@ -6,8 +6,16 @@
 import { accentFrom } from "./accent.js";
 import { el } from "./dom.js";
 import { subscribe } from "./events.js";
-import { activeIndex, blocks, followPosition, gapRing, manualSlice, wordStates, wordUnits } from "./lyrics.js";
+import {
+  activeIndex,
+  blocks,
+  gapRing,
+  manualSlice,
+  wordStates,
+  wordUnits,
+} from "./lyrics.js";
 import { createQR } from "./qr.js";
+import { apply, position, state } from "./stage-state.js";
 
 const root = document.getElementById("stage");
 const stateURL = root.dataset.stateUrl;
@@ -26,30 +34,23 @@ const FOLLOW_MAX_STEP_MS = 48;
 const IDLE_QR_RATIO = 0.36;
 const IDLE_QR_MAX = 360;
 
-// view is everything the renderer remembers between frames: the poll bookkeeping
-// and the DOM it drew into. One object, so a song change cannot reset half of it.
+// view is what the renderer keeps for itself: the lyric layout it derives from
+// state, and the paint cursor it moves every frame. The payload lives in
+// stage-state.js, so apply() and paint() cannot both own the same field.
 const view = {
   pollTimer: 0,
   inflight: false,
-  lastRevision: -1,
-  lyricsRevision: -1,
-  lyrics: null,
-  lyricsChanged: false,
-  trackKey: "",
-  trackPlayID: "",
-  mode: "idle",
-  partyState: "",
-  anchor: { position: 0, at: performance.now(), playing: false },
-  duration: 0,
-  cursor: 0,
-  cursorRevision: -1,
+
+  // layout: derived once per song or lyric change, then only moved.
   blocks: [],
   manualLines: [],
   childOfBlock: [],
   ringSlots: [],
-  idleSignature: "",
-  shownIndex: -2,
+
+  // paint: the DOM drawn into, the line on screen (null before the first paint)
+  // and how far the slide has got.
   ui: null,
+  shownIndex: null,
   layoutUntil: 0,
   currentY: null,
   targetY: 0,
@@ -90,20 +91,22 @@ function shell() {
   logo.alt = "";
 
   root.append(art, scrim, body, footer, logo, qr.box);
-  return { art, body, viewport, track, measure, footer, cover, meta, nextRow, nextCover, qr, progress, time, logo };
-}
-
-function position() {
-  const { anchor } = view;
-  const t = anchor.position + (anchor.playing ? (performance.now() - anchor.at) / 1000 : 0);
-  return view.duration > 0 ? Math.min(t, view.duration) : t;
-}
-
-function sample(state) {
-  view.anchor.position = followPosition(position(), state.position || 0, 1.5);
-  view.anchor.at = performance.now();
-  view.anchor.playing = !!state.playing;
-  view.duration = (state.track && state.track.duration_ms / 1000) || 0;
+  return {
+    art,
+    body,
+    viewport,
+    track,
+    measure,
+    footer,
+    cover,
+    meta,
+    nextRow,
+    nextCover,
+    qr,
+    progress,
+    time,
+    logo,
+  };
 }
 
 async function poll() {
@@ -111,8 +114,15 @@ async function poll() {
   view.inflight = true;
   let delay = 2000;
   try {
-    const res = await fetch(`${stateURL}?since=${view.lyricsRevision}`, { cache: "no-store" });
-    if (res.ok) delay = apply(await res.json());
+    const res = await fetch(`${stateURL}?since=${state.lyricsRevision}`, {
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const payload = await res.json();
+      const dirty = apply(payload, performance.now());
+      if (dirty) paint(payload, dirty);
+      delay = state.mode === "idle" ? 2000 : 500;
+    }
   } catch {
     // keep the last frame; the next poll retries
   } finally {
@@ -127,41 +137,30 @@ function wake() {
   poll();
 }
 
-function apply(state) {
-  if (state.revision < view.lastRevision) return 500;
-  view.lastRevision = state.revision;
-  if (state.lyrics) {
-    if (state.lyrics_revision !== view.lyricsRevision) view.lyricsChanged = true;
-    view.lyrics = state.lyrics;
-    view.lyricsRevision = state.lyrics_revision;
+// paint draws what apply invalidated. Between polls only tick touches the page,
+// so a state refresh never rebuilds a slide that is already moving.
+function paint(payload, dirty) {
+  if (state.mode === "idle") {
+    if (dirty.includes("idle")) paintIdle(payload);
+    return;
   }
-  if (typeof state.cursor === "number" && state.cursor_revision !== view.cursorRevision) {
-    view.cursor = state.cursor;
-    view.cursorRevision = state.cursor_revision;
+  if (dirty.includes("song")) {
+    view.ui = shell();
+    view.ui.footer.hidden = false;
+    view.ui.logo.hidden = false;
+    view.shownIndex = null;
+    view.currentY = null;
   }
-  view.partyState = state.state || "";
-  sample(state);
-  if (state.idle || !state.track) {
-    renderIdle(state);
-    return 2000;
-  }
-  renderTrack(state);
-  return 500;
+  paintTrack(payload, dirty.includes("lyrics"));
 }
 
-function renderIdle(state) {
-  // (idle has no lyric track to measure)
-  const signature = JSON.stringify(state.queue || []) + (state.idle ? state.idle.join_url : "");
-  if (view.mode === "idle" && signature === view.idleSignature) return;
-  view.idleSignature = signature;
-  view.mode = "idle";
-  view.trackPlayID = "";
+// paintIdle draws the join screen: the brand, the invite QR and the queue.
+function paintIdle(payload) {
   view.ui = shell();
-  view.shownIndex = -2;
-  view.trackKey = "";
+  view.shownIndex = null;
   view.ui.footer.hidden = true;
   view.ui.logo.hidden = true;
-  const idle = state.idle || {};
+  const idle = payload.idle || {};
   const box = el("div", "idle");
   const brand = el("h1", "brand");
   const duck = el("img", "brand-duck");
@@ -174,157 +173,162 @@ function renderIdle(state) {
     const img = el("img", "qr");
     img.src = idle.qr;
     img.alt = "Invite QR code";
-    const px = Math.round(Math.min(window.innerHeight * IDLE_QR_RATIO, IDLE_QR_MAX));
+    const px = Math.round(
+      Math.min(window.innerHeight * IDLE_QR_RATIO, IDLE_QR_MAX),
+    );
     img.width = px;
     img.height = px;
     box.append(img);
   }
   if (idle.join_url) box.append(el("p", "invite", idle.join_url));
   box.append(el("p", "eyebrow", "Scan to add a song"));
-  if (state.output) box.append(el("p", "muted small", state.output));
+  if (payload.output) box.append(el("p", "muted small", payload.output));
   const queue = el("div", "idle-queue");
   const list = el("ol", "queue");
-  (state.queue || []).slice(0, 8).forEach((item) => {
+  (payload.queue || []).slice(0, 8).forEach((item) => {
     const li = el("li", "entry");
     li.append(el("div", "who", item.name));
     const song = el("div", "song");
-    song.append(el("strong", null, item.title), el("span", "muted", item.artist));
+    song.append(
+      el("strong", null, item.title),
+      el("span", "muted", item.artist),
+    );
     li.append(song);
     if (item.boosted) li.append(el("span", "pill boost", "boosted"));
     list.append(li);
   });
-  if (!(state.queue || []).length) queue.append(el("p", "muted", "The queue is empty."));
+  if (!(payload.queue || []).length)
+    queue.append(el("p", "muted", "The queue is empty."));
   else queue.append(list);
   box.append(queue);
   view.ui.viewport.append(box);
 }
 
-function renderTrack(state) {
-  view.mode = "track";
-  const key = `${state.play_id}:${state.track.title}`;
-  const changedTrack = key !== view.trackKey;
-  if (changedTrack) {
-    const playID = String(state.play_id);
-    if (playID !== view.trackPlayID) {
-      // A new attempt means new lyrics: never keep the previous song's lines.
-      view.trackPlayID = playID;
-      view.lyrics = state.lyrics || null;
-      view.lyricsRevision = state.lyrics ? state.lyrics_revision : -1;
-      view.lyricsChanged = true;
-    }
-    view.trackKey = key;
-    view.shownIndex = -2;
-    view.currentY = null;
-    view.ui = shell();
-    view.ui.footer.hidden = false;
-    view.ui.logo.hidden = false;
-  }
-  view.ui.art.style.backgroundImage = state.track.cover_url ? `url("${cssURL(state.track.cover_url)}")` : "";
-  if (state.track.cover_url) accentFrom(state.track.cover_url);
-  if (state.track.cover_url) {
-    view.ui.cover.src = state.track.cover_url;
-    view.ui.cover.hidden = false;
+// paintTrack draws the current song into the shell paint chose.
+function paintTrack(payload, relayout) {
+  const ui = view.ui;
+  const track = payload.track;
+  ui.art.style.backgroundImage = track.cover_url
+    ? `url("${cssURL(track.cover_url)}")`
+    : "";
+  if (track.cover_url) accentFrom(track.cover_url);
+  if (track.cover_url) {
+    ui.cover.src = track.cover_url;
+    ui.cover.hidden = false;
   } else {
-    view.ui.cover.hidden = true;
-    view.ui.cover.removeAttribute("src");
+    ui.cover.hidden = true;
+    ui.cover.removeAttribute("src");
   }
-  view.ui.meta.querySelector(".meta-title").textContent = state.track.title;
-  view.ui.meta.querySelector(".meta-sub").textContent =
-    [state.track.artist, state.track.requester].filter(Boolean).join(" · ");
-  renderNext(state);
-  view.ui.qr.update(state);
-  buildLyrics(changedTrack || view.lyricsChanged);
-  view.lyricsChanged = false;
+  ui.meta.querySelector(".meta-title").textContent = track.title;
+  ui.meta.querySelector(".meta-sub").textContent = [
+    track.artist,
+    track.requester,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  paintNext(ui, payload);
+  ui.qr.update(payload);
+  buildLyrics(state.lyrics, ui, relayout);
   tick();
 }
 
-// renderNext shows the coming song under the current one, with its cover.
-function renderNext(state) {
-  const queue = state.queue || [];
+// paintNext shows the coming song under the current one, with its cover.
+function paintNext(ui, payload) {
+  const queue = payload.queue || [];
   const index = queue.findIndex((item) => item.current);
   const next = queue[index + 1] || (index < 0 ? queue[0] : null);
   if (!next) {
-    view.ui.nextRow.hidden = true;
+    ui.nextRow.hidden = true;
     return;
   }
-  view.ui.nextRow.hidden = false;
+  ui.nextRow.hidden = false;
   if (next.cover_url) {
-    view.ui.nextCover.src = next.cover_url;
-    view.ui.nextCover.hidden = false;
+    ui.nextCover.src = next.cover_url;
+    ui.nextCover.hidden = false;
   } else {
-    view.ui.nextCover.hidden = true;
-    view.ui.nextCover.removeAttribute("src");
+    ui.nextCover.hidden = true;
+    ui.nextCover.removeAttribute("src");
   }
   const by = next.name ? ` · ${next.name}` : "";
-  view.ui.nextRow.querySelector(".next-text").textContent = `Next · ${next.title} — ${next.artist}${by}`;
+  ui.nextRow.querySelector(".next-text").textContent =
+    `Next · ${next.title} — ${next.artist}${by}`;
 }
 
 // buildLyrics lays out blocks and countdown slots once per song or lyric
 // change; after that line changes move the track.
-function buildLyrics(force) {
-  const blockList = Array.isArray(view.lyrics && view.lyrics.lines) ? view.lyrics.lines : [];
+function buildLyrics(lyrics, ui, relayout) {
+  const blockList = Array.isArray(lyrics && lyrics.lines) ? lyrics.lines : [];
   view.blocks = blocks(blockList);
-  view.manualLines = view.lyrics && view.lyrics.status === "plain_only"
-    ? String(view.lyrics.plain || "").split("\n").filter((l) => l.trim() !== "")
-    : [];
-  if (!force && view.ui.track.childElementCount > 0) return;
-  view.ui.track.innerHTML = "";
+  view.manualLines =
+    lyrics && lyrics.status === "plain_only"
+      ? String(lyrics.plain || "")
+          .split("\n")
+          .filter((l) => l.trim() !== "")
+      : [];
+  // A song change comes with a fresh shell, so an empty track already rebuilds.
+  if (!relayout && ui.track.childElementCount > 0) return;
+  ui.track.innerHTML = "";
   view.childOfBlock = [];
   view.ringSlots = [];
-  view.shownIndex = -2;
+  view.shownIndex = null;
   if (isManual()) {
     view.manualLines.forEach((text, i) => {
-      view.childOfBlock[i] = view.ui.track.childElementCount;
-      view.ui.track.append(blockEl([{ text }], i));
+      view.childOfBlock[i] = ui.track.childElementCount;
+      ui.track.append(blockEl([{ text }], i));
     });
     return;
   }
   if (view.blocks.length === 0) {
-    view.ui.track.append(el("p", "lyric-block placeholder", placeholder()));
+    ui.track.append(el("p", "lyric-block placeholder", placeholder(lyrics)));
     return;
   }
   const first = view.blocks[0];
-  if (first.start >= 2) ringSlot(0, first.start, 0, -1);
+  if (first.start >= 2) ringSlot(ui, 0, first.start, 0, -1);
   view.blocks.forEach((block, i) => {
-    view.childOfBlock[i] = view.ui.track.childElementCount;
-    view.ui.track.append(blockEl(block.lines, i));
+    view.childOfBlock[i] = ui.track.childElementCount;
+    ui.track.append(blockEl(block.lines, i));
     const next = view.blocks[i + 1];
     if (next && block.end > 0 && next.start - block.end >= 2) {
       // The ring shows while the line before it is on screen, so the room sees
       // it arrive instead of it appearing out of nowhere.
-      ringSlot(block.end, next.start, block.start, i);
+      ringSlot(ui, block.end, next.start, block.start, i);
     }
   });
-  markWrappingLines();
+  markWrappingLines(ui);
 }
 
 // markWrappingLines pins the size of lines that would re-wrap at the active
 // size, so a line never turns into two rows while it grows.
-function markWrappingLines() {
-  const width = view.ui.track.clientWidth;
-  for (const node of view.ui.track.children) {
-    if (!node.classList.contains("lyric-block") || node.classList.contains("placeholder")) continue;
-    view.ui.measure.textContent = node.innerText.replace(/\n/g, " ");
-    if (view.ui.measure.offsetWidth > width) node.classList.add("no-grow");
+function markWrappingLines(ui) {
+  const width = ui.track.clientWidth;
+  for (const node of ui.track.children) {
+    if (
+      !node.classList.contains("lyric-block") ||
+      node.classList.contains("placeholder")
+    )
+      continue;
+    ui.measure.textContent = node.innerText.replace(/\n/g, " ");
+    if (ui.measure.offsetWidth > width) node.classList.add("no-grow");
   }
-  view.ui.measure.textContent = "";
+  ui.measure.textContent = "";
 }
 
-function ringSlot(from, to, visibleFrom, blockIndex) {
+function ringSlot(ui, from, to, visibleFrom, blockIndex) {
   const slot = el("div", "ring-slot off");
   const ring = el("div", "ring");
   ring.append(el("span", "ring-count"));
   slot.append(ring);
-  view.ui.track.append(slot);
+  ui.track.append(slot);
   view.ringSlots.push({ slot, ring, from, to, visibleFrom, blockIndex });
 }
 
-function placeholder() {
-  const status = view.lyrics && view.lyrics.status;
-  if (!view.lyrics) return "…";
+function placeholder(lyrics) {
+  const status = lyrics && lyrics.status;
+  if (!lyrics) return "…";
   if (status === "looking_up") return "Looking up lyrics…";
   if (status === "instrumental") return "Instrumental";
-  if (status === "not_found") return "No lyrics for this one. Sing it from memory.";
+  if (status === "not_found")
+    return "No lyrics for this one. Sing it from memory.";
   if (status === "lookup_failed") return "Lyrics lookup failed.";
   return "";
 }
@@ -335,7 +339,8 @@ function blockEl(lines, index) {
   for (const line of lines) {
     const p = el("p", "lyric-line");
     if (line.words && line.words.length) {
-      for (const w of wordUnits(line.words)) p.append(el("span", "word", w.text));
+      for (const w of wordUnits(line.words))
+        p.append(el("span", "word", w.text));
     } else {
       p.textContent = line.text;
     }
@@ -349,12 +354,14 @@ function isManual() {
 }
 
 function tick() {
-  if (view.mode !== "track") return;
-  const t = position();
+  if (state.mode !== "track") return;
+  const t = position(performance.now());
   const slot = paintRing(t);
   let index;
   if (isManual()) {
-    index = view.childOfBlock[manualSlice(view.manualLines, view.cursor).active] ?? -1;
+    index =
+      view.childOfBlock[manualSlice(view.manualLines, state.cursor).active] ??
+      -1;
   } else if (slot) {
     index = Array.prototype.indexOf.call(view.ui.track.children, slot);
   } else {
@@ -369,7 +376,7 @@ function tick() {
     layout(index);
   }
   paintWords(t, index);
-  paintProgress(t);
+  paintProgress(t, state.duration, statusSuffix());
 }
 
 function paintClasses(index) {
@@ -397,13 +404,15 @@ function layout(index) {
 }
 
 function aimY(index) {
-  if (index < 0) {
+  if (index === null || index < 0) {
     const first = view.ui.track.children[0];
     if (!first) return view.targetY;
     // A lone placeholder message is centred; lyric lines wait at the anchor
     // because the upcoming lines need the room below.
     if (!first.classList.contains("placeholder")) {
-      return view.ui.viewport.clientHeight * ANCHOR_RATIO - first.offsetHeight / 2;
+      return (
+        view.ui.viewport.clientHeight * ANCHOR_RATIO - first.offsetHeight / 2
+      );
     }
     index = 0;
   }
@@ -411,7 +420,11 @@ function aimY(index) {
   if (!node) return view.targetY;
   // offsetTop is measured inside the positioned track, the box a transform
   // moves, so a child's own margins are included instead of skewing the aim.
-  return -(node.offsetTop + node.offsetHeight / 2 - view.ui.viewport.clientHeight / 2);
+  return -(
+    node.offsetTop +
+    node.offsetHeight / 2 -
+    view.ui.viewport.clientHeight / 2
+  );
 }
 
 function applyY() {
@@ -422,10 +435,14 @@ function applyY() {
 function step(now) {
   const dt = step.last ? Math.min(FOLLOW_MAX_STEP_MS, now - step.last) : 16;
   step.last = now;
-  if (performance.now() < view.layoutUntil && view.shownIndex > -2) view.targetY = aimY(view.shownIndex);
+  if (performance.now() < view.layoutUntil && view.shownIndex !== null)
+    view.targetY = aimY(view.shownIndex);
   const k = 1 - Math.exp(-dt / FOLLOW_TAU_MS);
   view.currentY += (view.targetY - view.currentY) * k;
-  if (Math.abs(view.targetY - view.currentY) < FOLLOW_SNAP_PX && performance.now() >= view.layoutUntil) {
+  if (
+    Math.abs(view.targetY - view.currentY) < FOLLOW_SNAP_PX &&
+    performance.now() >= view.layoutUntil
+  ) {
     view.currentY = view.targetY;
     applyY();
     view.animating = false;
@@ -463,7 +480,8 @@ function paintWords(t, index) {
 // A slot that the active line has already passed stays in the flow, invisible:
 // removing it would shift every line above it in one frame and break the slide.
 function paintRing(t) {
-  const ring = !isManual() && view.blocks.length > 0 ? gapRing(view.blocks, t) : null;
+  const ring =
+    !isManual() && view.blocks.length > 0 ? gapRing(view.blocks, t) : null;
   const activeBlock = isManual() ? -1 : activeIndex(view.blocks, t);
   let activeSlot = null;
   for (const entry of view.ringSlots) {
@@ -471,35 +489,51 @@ function paintRing(t) {
     const upcoming = t >= entry.visibleFrom && t < entry.to;
     entry.slot.hidden = !(passed || upcoming);
     entry.slot.classList.toggle("off", !upcoming);
-    if (ring && entry.from === ring.from && entry.to === ring.to) activeSlot = entry;
+    if (ring && entry.from === ring.from && entry.to === ring.to)
+      activeSlot = entry;
     if (upcoming && t < entry.from) {
       // Not counting down yet: show the whole gap with an empty ring.
       entry.ring.style.setProperty("--p", "0");
-      entry.ring.querySelector(".ring-count").textContent = String(Math.ceil(entry.to - entry.from));
+      entry.ring.querySelector(".ring-count").textContent = String(
+        Math.ceil(entry.to - entry.from),
+      );
       entry.ring.classList.add("held");
     }
   }
   if (!activeSlot) return null;
-  activeSlot.ring.style.setProperty("--p", String(Math.round(ring.progress * 100)));
-  activeSlot.ring.querySelector(".ring-count").textContent = String(ring.remaining);
-  activeSlot.ring.classList.toggle("held", !view.anchor.playing);
+  activeSlot.ring.style.setProperty(
+    "--p",
+    String(Math.round(ring.progress * 100)),
+  );
+  activeSlot.ring.querySelector(".ring-count").textContent = String(
+    ring.remaining,
+  );
+  activeSlot.ring.classList.toggle("held", !state.anchor.playing);
   return activeSlot.slot;
 }
 
 // paintProgress owns the footer's clock line: the position, the paused or
 // buffering label and the lyric credit, built once so no later step rewrites it.
-function paintProgress(t) {
-  const pct = view.duration > 0 ? Math.min(100, (t / view.duration) * 100) : 0;
+function paintProgress(t, duration, suffix) {
+  const pct = duration > 0 ? Math.min(100, (t / duration) * 100) : 0;
   const fill = view.ui.progress.querySelector(".progress-fill");
   if (fill) fill.style.width = `${pct.toFixed(1)}%`;
   view.ui.progress.setAttribute("aria-valuenow", String(Math.round(pct)));
-  const clock = view.duration > 0 ? `${clockText(t)} / ${clockText(view.duration)}` : clockText(t);
-  view.ui.time.textContent = `${clock}${statusSuffix()}`;
+  const clock =
+    duration > 0 ? `${clockText(t)} / ${clockText(duration)}` : clockText(t);
+  view.ui.time.textContent = `${clock}${suffix}`;
 }
 
 function statusSuffix() {
-  const credit = view.lyrics && view.lyrics.credit ? ` · ${view.lyrics.credit}` : "";
-  const label = view.anchor.playing ? "" : view.partyState === "paused" ? "Paused" : view.partyState === "running" ? "Buffering…" : "";
+  const credit =
+    state.lyrics && state.lyrics.credit ? ` · ${state.lyrics.credit}` : "";
+  const label = state.anchor.playing
+    ? ""
+    : state.partyState === "paused"
+      ? "Paused"
+      : state.partyState === "running"
+        ? "Buffering…"
+        : "";
   return `${label ? `  ·  ${label}` : ""}${credit}`;
 }
 
@@ -516,7 +550,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") wake();
 });
 window.addEventListener("resize", () => {
-  if (view.mode === "track" && !view.ui.qr.dragging()) layout(view.shownIndex);
+  if (state.mode === "track" && !view.ui.qr.dragging()) layout(view.shownIndex);
 });
 
 view.ui = shell();

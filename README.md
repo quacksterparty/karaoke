@@ -60,7 +60,7 @@ CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go build ./cmd/quackster
 CGO_ENABLED=0 golangci-lint run        # config in .golangci.yml
 CGO_ENABLED=0 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-node --test internal/web/static/lyrics.test.js internal/web/static/events.test.js
+node --test internal/web/static/*.test.js
 ```
 
 The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
@@ -68,14 +68,14 @@ The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 
 ## Layout
 
-| Path                   | Contents                                                                                                        |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `cmd/quackster/`       | Entry point, config from env                                                                                    |
-| `internal/party/`      | SQLite store, queue invariants, playback engine, fake player                                                    |
-| `internal/catalog/`    | `Catalog` interface plus the deterministic fake                                                                 |
-| `internal/web/`        | HTTP handlers, templ pages, bundled HTMX/CSS                                                                    |
-| `internal/lyrics/`     | dux-go lookup, normalised payloads, worker pool, fixture                                                        |
-| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
+| Path                   | Contents                                                                                                                                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/quackster/`       | Entry point, config from env                                                                                                                                                            |
+| `internal/party/`      | SQLite store, queue invariants, playback engine, fake player                                                                                                                            |
+| `internal/catalog/`    | `Catalog` interface plus the deterministic fake                                                                                                                                         |
+| `internal/web/`        | HTTP handlers, templ pages, bundled HTMX/CSS                                                                                                                                            |
+| `internal/lyrics/`     | dux-go lookup, normalised payloads, worker pool, fixture                                                                                                                                |
+| `internal/web/static/` | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage-state.js` (stage state, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
 
 Generated `*_templ.go` files are committed so a plain `go build` needs no templ.
 
@@ -91,15 +91,15 @@ never commit it.
 
 ## Configuration
 
-| Variable       | Meaning                                                                                                                        |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `PUBLIC_URL`   | Canonical origin for invite links, QR codes and Origin checks. Must be https unless loopback.                                  |
-| `LISTEN_ADDR`  | Listen address, default `:8080`.                                                                                               |
-| `DATA_DIR`     | SQLite database and (later) the lyrics cache. Default `./data`.                                                                |
-| `HOST_SECRET`  | Required. Verified at `/host/login`; host sessions are separate from guest cookies.                                            |
+| Variable       | Meaning                                                                                                                     |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`   | Canonical origin for invite links, QR codes and Origin checks. Must be https unless loopback.                               |
+| `LISTEN_ADDR`  | Listen address, default `:8080`.                                                                                            |
+| `DATA_DIR`     | SQLite database and (later) the lyrics cache. Default `./data`.                                                             |
+| `HOST_SECRET`  | Required. Verified at `/host/login`; host sessions are separate from guest cookies.                                         |
 | `MA_URL`       | Music Assistant base URL, e.g. `https://music.peeraten.net`. Setting `MA_URL` + `MA_TOKEN` turns off the fake player.       |
-| `MA_TOKEN`     | Long-lived MA token, server-side only. Never sent to a browser.                                                                |
-| `MA_PLAYER_ID` | Optional default player. The player stored in the host UI wins; with neither, the host picks one on `/host` before a party.     |
+| `MA_TOKEN`     | Long-lived MA token, server-side only. Never sent to a browser.                                                             |
+| `MA_PLAYER_ID` | Optional default player. The player stored in the host UI wins; with neither, the host picks one on `/host` before a party. |
 
 ## Party machine
 
@@ -175,7 +175,10 @@ paused only if it is exactly our track; other sources are left alone.
   worker pool, coalesced per track, cached under `DATA_DIR/lyrics`. A result is
   attached only while the entry is still looking up; a paste beats a late
   lookup. Statuses are `looking up`, `timed`, `plain only`, `not found`,
-  `instrumental`, `lookup failed` — never invented timing.
+  `instrumental`, `lookup failed` — never invented timing. Queue rows carry the
+  status as an icon (synced, plain, none), and a song with none can be given
+  lyrics before it plays: the requester or the host opens a paste dialog from
+  the row, which links to the song's Genius search.
 - **Stage:** timed lyrics follow the playback sample (word highlight when the
   provider supplies it) and live in one continuous track that is moved by a
   transform-driven track (no CSS transition on the transform): each line change
@@ -210,7 +213,9 @@ paused only if it is exactly our track; other sources are left alone.
   position; host and room keep a 12 s slow poll as the resync and as the fallback if
   `EventSource` cannot connect.
 - **Search results** show the cover from the catalogue, alongside title, artist
-  and duration.
+  and duration. They open in a floating panel under the search box, so the queue
+  below never shifts while typing, and the box empties itself after a song was
+  added.
 - **Fake player:** plays silence and ends after the track's real duration so the
   queue can be rehearsed end to end without a provider. Fake tracks get fixture
   lyrics with an intro gap, a timed gap, a wrapping line, grouped vocals and an

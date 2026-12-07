@@ -42,24 +42,24 @@ func main() {
 		PublicURL:  env("PUBLIC_URL", "http://localhost:8080"),
 		HostSecret: os.Getenv("HOST_SECRET"),
 	}
-	b, err := selectBackend(ctx, store)
+	backend, err := selectBackend(ctx, store)
 	if err != nil {
 		fatal("playback backend", err)
 	}
-	engine := party.NewEngine(store, b.target)
+	engine := party.NewEngine(store, backend.target)
 
 	outputName := func() string {
-		if b.switcher == nil {
+		if backend.switcher == nil {
 			return "fake player (development)"
 		}
-		return cmp.Or(b.switcher.Name(), "no room output selected")
+		return cmp.Or(backend.switcher.Name(), "no room output selected")
 	}
 
-	srv, err := web.New(cfg, store, engine, b.cat, web.StaticFS())
+	srv, err := web.New(cfg, store, engine, backend.cat, web.StaticFS())
 	if err != nil {
 		fatal("config", err)
 	}
-	if sw := b.switcher; sw != nil {
+	if sw := backend.switcher; sw != nil {
 		srv.SetOutputPicker(web.OutputPicker{
 			Name: sw.Name,
 			List: func(ctx context.Context) ([]web.OutputOption, error) {

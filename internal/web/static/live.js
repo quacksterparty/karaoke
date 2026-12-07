@@ -33,7 +33,92 @@ function drainToasts() {
     setTimeout(() => toast.classList.add("out"), toastLifetime - 200);
     setTimeout(() => toast.remove(), toastLifetime);
   }
+  syncNag();
 }
 
 document.body.addEventListener("htmx:afterSwap", drainToasts);
+
 document.body.addEventListener("htmx:afterSettle", drainToasts);
+
+// The no-lyrics nag is swapped into the toast column with every queue refresh,
+// so its dismissal is remembered against the songs it named: a new song without
+// lyrics asks again. Tapping its text points the queue at those songs.
+const nagDismissed = "qk-lyrics-nag-dismissed";
+
+function syncNag() {
+  const nag = document.getElementById("lyrics-nag");
+  if (!nag) return;
+  try {
+    nag.hidden = nag.dataset.lyricsNag === localStorage.getItem(nagDismissed);
+  } catch {
+    // Storage blocked: the nag simply comes back with the next swap.
+  }
+}
+
+function spotQueue(nag) {
+  for (const id of (nag.dataset.lyricsNag || "").split(",")) {
+    const row = document.querySelector(`#queue [data-entry-id="${id}"]`);
+    if (!row) continue;
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    row.classList.add("spotlight");
+    setTimeout(() => row.classList.remove("spotlight"), 2400);
+  }
+}
+
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const nag = document.getElementById("lyrics-nag");
+  if (event.target.closest("[data-nag-close]")) {
+    if (!nag) return;
+    try {
+      localStorage.setItem(nagDismissed, nag.dataset.lyricsNag);
+    } catch {
+      // Storage blocked: dismissing lasts until the queue swaps again.
+    }
+    nag.hidden = true;
+    return;
+  }
+  if (nag && event.target.closest("[data-nag-go]")) spotQueue(nag);
+});
+
+syncNag();
+
+// Adding a song empties the search, so the next one starts from a blank box.
+document.body.addEventListener("song-added", () => {
+  const q = document.getElementById("q");
+  if (q) q.value = "";
+  const results = document.getElementById("results");
+  if (results) results.replaceChildren();
+});
+
+// Search results float over the page instead of pushing the queue down, so a
+// click outside them is what closes them.
+document.addEventListener("click", (event) => {
+  const results = document.getElementById("results");
+  if (!results || results.childElementCount === 0) return;
+  if (event.target instanceof Element && event.target.closest(".search-box")) return;
+  results.replaceChildren();
+});
+
+// One dialog pastes lyrics for whichever queued song asked for them.
+const lyricsDialog = document.getElementById("lyrics-dialog");
+if (lyricsDialog) {
+  const form = lyricsDialog.querySelector("form");
+
+  document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const add = event.target.closest("[data-lyrics-add]");
+    if (add) {
+      form.elements.entry.value = add.dataset.entry;
+      lyricsDialog.querySelector("[data-lyrics-song]").textContent = add.dataset.song;
+      lyricsDialog.querySelector("[data-lyrics-genius]").href = add.dataset.genius;
+      form.elements.text.value = "";
+      lyricsDialog.showModal();
+      form.elements.text.focus();
+      return;
+    }
+    if (event.target.closest("[data-dialog-close]")) lyricsDialog.close();
+  });
+
+  document.body.addEventListener("lyrics-saved", () => lyricsDialog.close());
+}
