@@ -407,6 +407,12 @@ func (s *Store) SaveOutput(ctx context.Context, playerID, name string) error {
 	return s.q.SaveOutput(ctx, partydb.SaveOutputParams{PlayerID: playerID, Name: name})
 }
 
+// ClearOutput forgets the chosen player, so the host page offers the picker
+// again instead of naming an output that no longer exists.
+func (s *Store) ClearOutput(ctx context.Context) error {
+	return s.q.ClearOutput(ctx)
+}
+
 // Setting reads a small persisted UI setting, falling back to def.
 func (s *Store) Setting(ctx context.Context, key, def string) string {
 	value, err := s.q.Setting(ctx, key)

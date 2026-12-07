@@ -5,7 +5,7 @@ tmp_dir = "tmp"
 # The main package is not at the repo root, so air's default build command
 # would fail here.
 cmd = "go build -o ./tmp/quackster ./cmd/quackster"
-bin = "./tmp/quackster"
+entrypoint = ["./tmp/quackster"]
 include_ext = ["go", "templ"]
 # data/ holds the SQLite database and its WAL files, which change on every
 # request; watching it would rebuild in a loop.

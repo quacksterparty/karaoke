@@ -28,7 +28,9 @@ export DATA_DIR="./data"
 
 # Music Assistant (required for real playback). MA_PLAYER_ID is optional: the
 # player you pick on /host is stored and reused, and startup fails only if a
-# selected player is unavailable, grouped, or no TIDAL provider exists.
+# selected player is unavailable, grouped, or no TIDAL provider exists. A
+# player that no longer exists (a browser tab that was closed) is dropped at
+# startup with a warning, so /host can hand you the picker again.
 set -a; . ~/.config/quackster/ma.env; set +a   # MA_TOKEN=...
 export MA_URL="https://music.peeraten.net"
 

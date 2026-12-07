@@ -9,6 +9,15 @@ import (
 	"context"
 )
 
+const clearOutput = `-- name: ClearOutput :exec
+DELETE FROM output WHERE id = 1
+`
+
+func (q *Queries) ClearOutput(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearOutput)
+	return err
+}
+
 const output = `-- name: Output :one
 SELECT player_id, name FROM output WHERE id = 1
 `

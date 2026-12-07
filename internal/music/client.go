@@ -96,6 +96,12 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	return c, nil
 }
 
+// ErrPlayerNotFound means the fixed output no longer exists on the Music
+// Assistant server, typically a browser player whose tab was closed. Unlike an
+// unavailable or grouped target, this one is recoverable: clearing the choice
+// and letting the host pick again is enough.
+var ErrPlayerNotFound = errors.New("MA player not found")
+
 // bindPlayer resolves the fixed player and refuses a target that cannot hold a
 // dedicated queue.
 func (c *Client) bindPlayer(ctx context.Context) error {
@@ -116,7 +122,7 @@ func (c *Client) bindPlayer(ctx context.Context) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("MA player %q not found on %s", c.playerID, c.base)
+	return fmt.Errorf("%w: %q not found on %s", ErrPlayerNotFound, c.playerID, c.base)
 }
 
 func (c *Client) PlayerName() string { return c.playerName }

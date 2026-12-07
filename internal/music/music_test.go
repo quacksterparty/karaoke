@@ -189,8 +189,14 @@ func TestOpenValidatesFixedTarget(t *testing.T) {
 			mutate(f)
 			srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 			defer srv.Close()
-			if _, err := Open(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"}); err == nil {
+			_, err := Open(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"})
+			if err == nil {
 				t.Fatal("expected startup to reject this target")
+			}
+			// Only a vanished player is recoverable: startup clears it and lets
+			// the host pick again. An unavailable or grouped target is not.
+			if got, want := errors.Is(err, ErrPlayerNotFound), name == "unknown player"; got != want {
+				t.Fatalf("ErrPlayerNotFound = %v, want %v (err: %v)", got, want, err)
 			}
 		})
 	}

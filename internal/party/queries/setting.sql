@@ -5,6 +5,9 @@ SELECT player_id, name FROM output WHERE id = 1;
 INSERT INTO output (id, player_id, name) VALUES (1, ?, ?)
 ON CONFLICT (id) DO UPDATE SET player_id = excluded.player_id, name = excluded.name;
 
+-- name: ClearOutput :exec
+DELETE FROM output WHERE id = 1;
+
 -- name: Setting :one
 SELECT value FROM setting WHERE key = ?;
 

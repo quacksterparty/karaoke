@@ -146,6 +146,16 @@ func selectBackend(ctx context.Context, store *party.Store) (backend, error) {
 		Token:    token,
 		PlayerID: player,
 	})
+	// A browser player only exists while its tab is open, so a stored one can
+	// vanish between runs. Clearing it and booting without an output keeps
+	// /host reachable, which is the only place a new output can be picked.
+	if errors.Is(err, music.ErrPlayerNotFound) {
+		slog.Warn("stored output is gone; clear it and pick another on the host page", "err", err)
+		if clearErr := store.ClearOutput(ctx); clearErr != nil {
+			return backend{}, clearErr
+		}
+		switcher, err = music.NewSwitcher(ctx, music.Config{URL: url, Token: token})
+	}
 	if err != nil {
 		return backend{}, err
 	}

@@ -601,6 +601,12 @@ func TestOutputChoicePersists(t *testing.T) {
 	if !ok || id != "p2" || name != "Kitchen" {
 		t.Fatalf("output = %q %q %v", id, name, ok)
 	}
+	if err := s.ClearOutput(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := s.Output(ctx); ok {
+		t.Fatal("output survived being cleared")
+	}
 }
 
 // TestRevisionOutlivesTheParty keeps the SSE contract honest: a revision is
