@@ -194,8 +194,8 @@ export function blockEl(lines, index) {
   return node;
 }
 
-// ringSlot appends a countdown slot and returns it; the track owns the list,
-// because a slot has to stay in the flow once the active line passes it.
+// ringSlot appends a countdown slot and returns it with the child index it
+// takes, so the frame can centre it without looking it up in the DOM.
 /**
  * @param {ReturnType<typeof shell>} ui
  * @param {number} from
@@ -208,8 +208,9 @@ export function ringSlot(ui, from, to, visibleFrom, blockIndex) {
   const ring = el("div", "ring");
   ring.append(el("span", "ring-count"));
   slot.append(ring);
+  const child = ui.track.childElementCount;
   ui.track.append(slot);
-  return { slot, ring, from, to, visibleFrom, blockIndex };
+  return { slot, ring, from, to, visibleFrom, blockIndex, child };
 }
 
 /** @param {import("./lyric-types.js").Payload | null} lyrics */

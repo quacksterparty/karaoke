@@ -113,8 +113,10 @@ no-cache`: ES modules import each other by relative path, so a `?v=` query on th
    the room, QR placement, and the colour fade can only be judged there.
 2. **Token storage** on the party machine (currently an env file) and the MA player's
    lifetime (a browser tab that can sleep).
-3. **Stage DOM has no automated test** — the state reducer and the pure timing
-   functions do (`node --test`), the renderer is checked by hand in a browser.
+3. **Stage DOM writing is checked by hand** — the frame's decisions (which line is
+   active, the ring, the sung words, the footer clock) are `node --test` in
+   `stage-frame.test.js`, as is the state reducer; the appliers that write those
+   decisions to the DOM are still verified by looking at the room display.
 4. One room per process; no multi-tenant assumptions.
 
 ## What done looks like
