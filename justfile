@@ -45,6 +45,10 @@ test:
 build: frontend-build
     go build ./cmd/quackster
 
+# Uses the assembled binary; never starts the real Music Assistant backend.
+browser:
+    npm --prefix frontend run test:e2e
+
 # Needs the network: queries the Go vulnerability database.
 vuln:
     go run golang.org/x/vuln/cmd/govulncheck@latest ./...

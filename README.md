@@ -66,7 +66,7 @@ server's environment and never printed.
 
 ## Checks
 
-Everything runs from the devshell; `just ci` is what CI runs.
+Run the checks from the devshell. GitHub CI runs `just ci` and then the Chromium regression.
 
 ```sh
 nix develop        # go, sqlc, tygo, golangci-lint, node, just, treefmt
@@ -90,6 +90,13 @@ Outside Nix, the versions above also run as
 
 The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 `TestMain`), so anything that starts a loop must close it when the test ends.
+
+For the host/guest browser regression, run `just build`, then
+`npm --prefix frontend exec -- playwright install chromium` and `just browser`.
+On NixOS with Chromium already installed, use
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(command -v chromium)" just browser` instead
+of downloading it. The test starts its own fake-backed server on
+`127.0.0.1:38094` with a temporary database; it never uses Music Assistant.
 
 ## Frontend
 

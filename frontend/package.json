@@ -5,10 +5,13 @@
   "scripts": {
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run src",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@types/node": "24.19.4",
     "svelte": "5.60.2",
     "svelte-check": "4.7.9",
     "typescript": "6.0.3",

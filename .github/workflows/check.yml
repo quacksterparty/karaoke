@@ -40,3 +40,8 @@ jobs:
 
       - name: checks
         run: nix develop --command just ci
+
+      - name: browser regression
+        run: |
+          nix develop --command npm --prefix frontend exec -- playwright install --with-deps chromium
+          nix develop --command just browser
