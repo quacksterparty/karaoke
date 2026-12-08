@@ -6,6 +6,9 @@ const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
 export default defineConfig({
   testDir: "./e2e",
   timeout: 45_000,
+  // One fake party store serves the whole run: a second worker would race the
+  // single active party between tests, so the suite is serial.
+  workers: 1,
   use: {
     baseURL,
     browserName: "chromium",
