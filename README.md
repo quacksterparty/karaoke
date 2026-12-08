@@ -12,7 +12,7 @@ development and tests.
 ## Requirements
 
 - Nix with flakes. `flake.lock` pins the Go 1.27 toolchain, sqlc 1.31.1,
-  tygo, golangci-lint, Node, Just, Air, and Chromium on Linux. Enter with
+  tygo, golangci-lint, Node, pnpm 11, Just, Air, and Chromium on Linux. Enter with
   `nix develop`, or run `direnv allow` once.
 - No Node runtime in production.
 
@@ -20,15 +20,15 @@ Build with `CGO_ENABLED=0`: the SQLite driver (`modernc.org/sqlite`) is pure Go
 and this toolchain has no gcc.
 
 The Svelte 5 frontend in `frontend/` is compiled by Vite and embedded in the Go
-binary, so `just build` runs `npm ci`, the Vite build and then `go build`: a
-build machine needs Node, a deployed binary does not. A plain `go build` still
-works; without a frontend build the page routes answer 503 instead of serving
-an empty shell.
+binary, so `just build` installs frontend dependencies from the frozen pnpm
+lockfile, runs Vite, then runs `go build`. The deployed binary needs neither
+Node nor pnpm. A plain `go build` still works; without a frontend build the
+page routes answer 503 instead of serving an empty shell.
 
 ## Run
 
 `nix build` (or `nix build .#quackster-karaoke`) produces
-`result/bin/quackster-karaoke` from the npm lockfile and Go module hashes.
+`result/bin/quackster-karaoke` from the pnpm lockfile and Go module hashes.
 `nix run` starts the same package; Node is not needed at runtime.
 
 ```sh
@@ -63,8 +63,8 @@ and sign in with `dev` unless `HOST_SECRET` is set. Both modes bind to loopback;
 use `DEV_PORT=8081 just dev` for a different port or `DATA_DIR` to override
 storage. Air rebuilds the embedded frontend and Go binary on source edits;
 reload the browser to see the new assets. Restart `just dev` after changing
-npm dependencies. Only `just dev-ma` reads the MA environment file; it requires
-a token and defaults to `https://music.peeraten.net`.
+frontend dependencies. Only `just dev-ma` reads the MA environment file; it
+requires a token and defaults to `https://music.peeraten.net`.
 
 1. Open `/host`, sign in with `HOST_SECRET`. Before any party exists, **Room
    output** lists the usable players; press **Use** to bind one (needs a party
@@ -79,7 +79,7 @@ a token and defaults to `https://music.peeraten.net`.
 Run the checks from the devshell. GitHub runs the flake checks and `just ci`.
 
 ```sh
-nix develop        # go, sqlc, tygo, golangci-lint, node, just, treefmt
+nix develop        # go, sqlc, tygo, golangci-lint, node, pnpm, just, treefmt
 just ci            # generation, format, lint, vet, Go, frontend, Chromium
 just gen           # sqlc generate && tygo generate after a .sql or api DTO edit
 just fmt           # treefmt: gofmt, nixfmt, statix, deadnix
@@ -94,6 +94,8 @@ nix flake check    # includes the reproducible package build
 
 `just gen-check` regenerates and then fails when the committed output moved, so
 a `queries/*.sql` or api DTO edit that never got regenerated cannot land.
+When `frontend/pnpm-lock.yaml` changes, refresh the `fetchPnpmDeps` hash in
+[`nix/packages/quackster-karaoke.nix`](nix/packages/quackster-karaoke.nix).
 
 Outside Nix, the versions above also run as
 `go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`; config is
@@ -104,7 +106,7 @@ The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 
 On Linux the devshell provides Chromium for `just browser` and `just ci`.
 On macOS, run `just frontend-deps` and
-`npm --prefix frontend exec -- playwright install chromium` once. The test
+`pnpm --dir frontend exec playwright install chromium` once. The test
 starts its own fake-backed server on `127.0.0.1:38094` with a temporary database;
 it never uses Music Assistant.
 
@@ -125,7 +127,7 @@ the role) and the API decides what a browser may do.
 - No OpenAPI: the Tygo pipeline already covers these payloads, and the HTTP
   contract is pinned by Go tests against the real handlers.
 - Check a changed component with the pinned autofixer:
-  `npx @sveltejs/mcp@0.1.31 svelte-autofixer frontend/src/room/Room.svelte --svelte-version 5.60.2`.
+  `pnpm dlx @sveltejs/mcp@0.1.31 svelte-autofixer frontend/src/room/Room.svelte --svelte-version 5.60.2`.
 
 ## Layout
 

@@ -13,7 +13,7 @@ gen:
 
 # Install the pinned Svelte toolchain. The lockfile is the only version source.
 frontend-deps:
-    npm --prefix frontend ci
+    pnpm --dir frontend install --frozen-lockfile
 
 # Clear the previous build, keeping the committed .gitkeep the Go embed needs.
 frontend-clean:
@@ -24,7 +24,7 @@ frontend-build: frontend-deps frontend-assets
 
 [private]
 frontend-assets: frontend-clean
-    npm --prefix frontend run build
+    pnpm --dir frontend run build
 
 # Air already starts with the locked frontend dependencies installed.
 [private]
@@ -33,8 +33,8 @@ dev-build: frontend-assets
 
 # Strict TypeScript and component checks over app and tests, then the tests.
 frontend-check: frontend-deps
-    npm --prefix frontend run check
-    npm --prefix frontend run test
+    pnpm --dir frontend run check
+    pnpm --dir frontend run test
 
 # Format Go and Nix: gofmt, nixfmt, statix, deadnix.
 fmt:
@@ -58,7 +58,7 @@ build: frontend-build
 
 # Build and test the embedded app without using Music Assistant.
 browser: build
-    npm --prefix frontend run test:e2e
+    pnpm --dir frontend run test:e2e
 
 # Needs the network: queries the Go vulnerability database.
 vuln:

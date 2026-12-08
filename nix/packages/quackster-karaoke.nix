@@ -2,24 +2,36 @@
 let
   inherit (pkgs) lib;
 
-  frontend = pkgs.buildNpmPackage {
+  pnpm = pkgs.pnpm_11;
+
+  frontend = pkgs.stdenv.mkDerivation (finalAttrs: {
     pname = "quackster-karaoke-frontend";
     version = "0-unstable";
-    nodejs = pkgs.nodejs_24;
+    strictDeps = true;
     src = lib.fileset.toSource {
       root = ../../frontend;
       fileset = lib.fileset.unions [
         ../../frontend/src
         ../../frontend/index.html
         ../../frontend/package.json
-        ../../frontend/package-lock.json
+        ../../frontend/pnpm-lock.yaml
         ../../frontend/tsconfig.json
         ../../frontend/vite.config.ts
       ];
     };
-    npmDepsHash = "sha256-qShAXEUcpYN80uwl3DkRujUoEtfu7PAAW+AT6/8gKG8=";
-    npmBuildFlags = [
-      "--"
+    nativeBuildInputs = [
+      pkgs.nodejs_24
+      pnpm
+      pkgs.pnpmConfigHook
+      pkgs.pnpmBuildHook
+    ];
+    pnpmDeps = pkgs.fetchPnpmDeps {
+      inherit (finalAttrs) pname version src;
+      inherit pnpm;
+      fetcherVersion = 5;
+      hash = "sha256-uSpEYEa2buMr+9TXC9xIBlzUgckg8EKDF7+mDU5bJDo=";
+    };
+    pnpmBuildFlags = [
       "--outDir"
       "dist"
     ];
@@ -30,7 +42,7 @@ let
       cp -r dist/. "$out/"
       runHook postInstall
     '';
-  };
+  });
 in
 pkgs.buildGoModule {
   pname = "quackster-karaoke";

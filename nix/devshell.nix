@@ -13,6 +13,7 @@ pkgs.mkShell {
       sqlc
       golangci-lint
       nodejs_24
+      pnpm_11
       tygo
       just
       git
