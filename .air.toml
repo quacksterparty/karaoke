@@ -1,18 +1,23 @@
 root = "."
-tmp_dir = "tmp"
+tmp_dir = ".air-tmp"
 
 [build]
-# The main package is not at the repo root, so air's default build command
-# would fail here.
-cmd = "go build -o ./tmp/quackster ./cmd/quackster"
-entrypoint = ["./tmp/quackster"]
-include_ext = ["go", "css", "js", "html"]
-# Ignore database changes and dependency installation; the assembled assets
-# are what Go needs to rebuild.
-exclude_dir = ["tmp", "data", "frontend/node_modules"]
-# The Svelte bundle is embedded, so 'just frontend-build' must run before a
-# frontend change is visible in this binary.
+cmd = "just dev-build"
+entrypoint = ["./.air-tmp/quackster-karaoke"]
+include_ext = ["go", "ts", "svelte", "css", "html", "json", "svg"]
+# Watch source, not build output, or producing the embedded bundle loops.
+exclude_dir = [
+  ".air-tmp",
+  "tmp",
+  "data",
+  "frontend/node_modules",
+  "frontend/test-results",
+  "internal/web/appstatic",
+]
+exclude_unchanged = true
 delay = 300
+send_interrupt = true
+kill_delay = "6s"
 
 [misc]
 clean_on_exit = true

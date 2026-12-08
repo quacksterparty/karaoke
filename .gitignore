@@ -3,9 +3,11 @@ data/
 *.db-wal
 *.db-shm
 /quackster
+/quackster-karaoke
 result
 result-*
 tmp/
+/.air-tmp/
 
 # The Svelte toolchain and its build output are installed/generated, never
 # committed. .gitkeep stays so the Go embed has a directory in a fresh clone.

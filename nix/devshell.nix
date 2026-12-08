@@ -5,19 +5,26 @@ let
   treefmt = import ./formatter.nix { inherit inputs pkgs; };
 in
 pkgs.mkShell {
-  nativeBuildInputs = with pkgs; [
-    go
-    gopls
-    sqlc
-    golangci-lint
-    nodejs_24
-    typescript
-    tygo
-    just
-    git
-    treefmt
-    air
-  ];
+  nativeBuildInputs =
+    with pkgs;
+    [
+      go
+      gopls
+      sqlc
+      golangci-lint
+      nodejs_24
+      tygo
+      just
+      git
+      treefmt
+      air
+    ]
+    ++ lib.optionals stdenv.hostPlatform.isLinux [ chromium ];
+
+  # Playwright uses the flake's Chromium instead of downloading a browser.
+  PLAYWRIGHT_CHROMIUM_EXECUTABLE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+    pkgs.lib.getExe pkgs.chromium
+  );
 
   # modernc.org/sqlite is pure Go and this toolchain has no gcc.
   CGO_ENABLED = "0";

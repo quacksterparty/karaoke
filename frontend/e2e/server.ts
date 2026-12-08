@@ -18,11 +18,16 @@ try {
     LISTEN_ADDR: new URL(origin).host,
     DATA_DIR: dataDir,
   };
-  const server = spawn(fileURLToPath(new URL("../../quackster", import.meta.url)), {
-    env,
-    stdio: "inherit",
-  });
-  const stop = (): void => { server.kill("SIGTERM"); };
+  const server = spawn(
+    fileURLToPath(new URL("../../quackster-karaoke", import.meta.url)),
+    {
+      env,
+      stdio: "inherit",
+    },
+  );
+  const stop = (): void => {
+    server.kill("SIGTERM");
+  };
   process.once("SIGTERM", stop);
   const code = await new Promise<number>((resolve, reject) => {
     server.once("error", reject);

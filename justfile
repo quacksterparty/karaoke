@@ -3,6 +3,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Every tool here comes from the flake devshell; this file only orders them.
 export CGO_ENABLED := "0"
 
+default:
+    @just --list
+
 # Regenerate the sqlc query layer and the browser payload types.
 gen:
     sqlc generate
@@ -17,8 +20,16 @@ frontend-clean:
     rm -rf internal/web/appstatic/index.html internal/web/appstatic/assets
 
 # Build the Svelte app into internal/web/appstatic before Go embeds it.
-frontend-build: frontend-clean frontend-deps
+frontend-build: frontend-deps frontend-assets
+
+[private]
+frontend-assets: frontend-clean
     npm --prefix frontend run build
+
+# Air already starts with the locked frontend dependencies installed.
+[private]
+dev-build: frontend-assets
+    go build -o ./.air-tmp/quackster-karaoke ./cmd/quackster
 
 # Strict TypeScript and component checks over app and tests, then the tests.
 frontend-check: frontend-deps
@@ -43,10 +54,10 @@ test:
     go test ./...
 
 build: frontend-build
-    go build ./cmd/quackster
+    go build -o ./quackster-karaoke ./cmd/quackster
 
-# Uses the assembled binary; never starts the real Music Assistant backend.
-browser:
+# Build and test the embedded app without using Music Assistant.
+browser: build
     npm --prefix frontend run test:e2e
 
 # Needs the network: queries the Go vulnerability database.
@@ -57,17 +68,31 @@ vuln:
 # prints this file; it is only sourced into the dev server's environment.
 ma_env := env("HOME", ".") / ".config" / "quackster" / "ma.env"
 
-# Build the initial embedded bundle before Air starts. Run 'just frontend-build'
-# after frontend edits so Air sees new assets. The dev secret is safe on loopback only.
-dev: frontend-build
+# Start on loopback with a deterministic fake player, even if MA is configured elsewhere.
+dev: (dev-mode "fake")
+
+# Opt in to the real Music Assistant backend and use a separate database.
+dev-ma: (dev-mode "ma")
+
+[private]
+dev-mode mode: frontend-deps
     #!/usr/bin/env bash
     set -euo pipefail
-    set -a
-    if [[ -f "{{ma_env}}" ]]; then . "{{ma_env}}"; fi
-    set +a
-    MA_URL="${MA_URL:-https://music.peeraten.net}" \
-    HOST_SECRET="${HOST_SECRET:-dev}" \
-    air
+    if [[ "{{mode}}" == ma ]]; then
+        set -a
+        if [[ -f "{{ma_env}}" ]]; then . "{{ma_env}}"; fi
+        set +a
+        : "${MA_TOKEN:?Set MA_TOKEN or configure {{ma_env}}}"
+        export MA_URL="${MA_URL:-https://music.peeraten.net}"
+        export DATA_DIR="${DATA_DIR:-./data}"
+    else
+        unset MA_URL MA_TOKEN MA_PLAYER_ID
+        export DATA_DIR="${DATA_DIR:-./data/fake}"
+    fi
+    export HOST_SECRET="${HOST_SECRET:-dev}"
+    export LISTEN_ADDR="127.0.0.1:${DEV_PORT:-8080}"
+    export PUBLIC_URL="http://$LISTEN_ADDR"
+    exec air
 
 # Regenerate, then fail when the committed output moved.
 gen-check: gen
@@ -79,5 +104,5 @@ gen-check: gen
     fi
 
 # What CI runs, cheapest failure first.
-ci: gen-check fmt-check lint vet test frontend-check build
+ci: gen-check fmt-check lint vet test frontend-check browser
     @echo "ci: ok"

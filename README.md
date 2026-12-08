@@ -12,8 +12,8 @@ development and tests.
 ## Requirements
 
 - Nix with flakes. `flake.lock` pins the Go 1.27 toolchain, sqlc 1.31.1,
-  tygo, golangci-lint, node and just, so there is nothing else to install:
-  `nix develop`, or `direnv allow` once.
+  tygo, golangci-lint, Node, Just, Air, and Chromium on Linux. Enter with
+  `nix develop`, or run `direnv allow` once.
 - No Node runtime in production.
 
 Build with `CGO_ENABLED=0`: the SQLite driver (`modernc.org/sqlite`) is pure Go
@@ -27,10 +27,11 @@ an empty shell.
 
 ## Run
 
-From the Nix devshell, build the binary with its frontend before starting it:
+`nix build` (or `nix build .#quackster-karaoke`) produces
+`result/bin/quackster-karaoke` from the npm lockfile and Go module hashes.
+`nix run` starts the same package; Node is not needed at runtime.
 
 ```sh
-just build
 export HOST_SECRET="$(head -c 24 /dev/urandom | base64)"
 export PUBLIC_URL="http://localhost:8080"   # https required off loopback
 export DATA_DIR="./data"
@@ -43,18 +44,27 @@ export DATA_DIR="./data"
 set -a; . ~/.config/quackster/ma.env; set +a   # MA_TOKEN=...
 export MA_URL="https://music.peeraten.net"
 
-./quackster
+nix run .#quackster-karaoke
 ```
 
 Without `MA_URL` and `MA_TOKEN` Quackster starts on the deterministic fake
 player, which is useful for UI work and tests.
 
-`just dev` builds the frontend once, rebuilds Go on source and asset edits,
-and sources `~/.config/quackster/ma.env`, sets `MA_URL` to
-`https://music.peeraten.net` and defaults `HOST_SECRET` to `dev` (loopback
-only). Run `just frontend-build` after a frontend change so the embedded bundle
-is current. Nothing in the repo reads that file — it is sourced into the
-server's environment and never printed.
+## Develop
+
+```sh
+nix develop
+just dev       # fake playback; data/fake, no Music Assistant credentials
+just dev-ma    # real playback; data, loads ~/.config/quackster/ma.env if present
+```
+
+Run either mode, not both on the same port. Open <http://127.0.0.1:8080/host>
+and sign in with `dev` unless `HOST_SECRET` is set. Both modes bind to loopback;
+use `DEV_PORT=8081 just dev` for a different port or `DATA_DIR` to override
+storage. Air rebuilds the embedded frontend and Go binary on source edits;
+reload the browser to see the new assets. Restart `just dev` after changing
+npm dependencies. Only `just dev-ma` reads the MA environment file; it requires
+a token and defaults to `https://music.peeraten.net`.
 
 1. Open `/host`, sign in with `HOST_SECRET`. Before any party exists, **Room
    output** lists the usable players; press **Use** to bind one (needs a party
@@ -66,19 +76,20 @@ server's environment and never printed.
 
 ## Checks
 
-Run the checks from the devshell. GitHub CI runs `just ci` and then the Chromium regression.
+Run the checks from the devshell. GitHub runs the flake checks and `just ci`.
 
 ```sh
 nix develop        # go, sqlc, tygo, golangci-lint, node, just, treefmt
-just ci            # regenerate, format-check, lint, vet, test, frontend, build
+just ci            # generation, format, lint, vet, Go, frontend, Chromium
 just gen           # sqlc generate && tygo generate after a .sql or api DTO edit
 just fmt           # treefmt: gofmt, nixfmt, statix, deadnix
 
-just build         # vite build, then the Go binary with the app embedded
+just build          # local ./quackster-karaoke with the frontend embedded
+just browser        # build and run the Chromium regression in isolation
 just frontend-check # svelte-check + strict tsc, then vitest
 
 nix fmt            # the same formatter, without entering the shell
-nix flake check    # the formatter in --fail-on-change mode
+nix flake check    # includes the reproducible package build
 ```
 
 `just gen-check` regenerates and then fails when the committed output moved, so
@@ -91,12 +102,11 @@ Outside Nix, the versions above also run as
 The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 `TestMain`), so anything that starts a loop must close it when the test ends.
 
-For the host/guest browser regression, run `just build`, then
-`npm --prefix frontend exec -- playwright install chromium` and `just browser`.
-On NixOS with Chromium already installed, use
-`PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(command -v chromium)" just browser` instead
-of downloading it. The test starts its own fake-backed server on
-`127.0.0.1:38094` with a temporary database; it never uses Music Assistant.
+On Linux the devshell provides Chromium for `just browser` and `just ci`.
+On macOS, run `just frontend-deps` and
+`npm --prefix frontend exec -- playwright install chromium` once. The test
+starts its own fake-backed server on `127.0.0.1:38094` with a temporary database;
+it never uses Music Assistant.
 
 ## Frontend
 
@@ -119,18 +129,18 @@ the role) and the API decides what a browser may do.
 
 ## Layout
 
-| Path                      | Contents                                                                                                                                                                                |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cmd/quackster/`          | Entry point, config from env                                                                                                                                                            |
-| `internal/party/`         | SQLite store, queue invariants, playback engine, fake player                                                                                                                            |
-| `internal/party/queries/` | Hand-written SQL; sqlc generates `internal/party/partydb/` from it                                                                                                                      |
-| `internal/catalog/`       | `Catalog` interface plus the deterministic fake                                                                                                                                         |
-| `internal/web/`           | HTTP handlers, page shells and the versioned API                                                                                                                                        |
-| `internal/web/api/`       | `/api/v1` wire DTOs; tygo generates `frontend/src/lib/api-types.ts` from them                                                                                                            |
-| `internal/web/appstatic/` | Vite build output embedded by Go; git-ignored except the committed `.gitkeep`                                                                                                            |
-| `frontend/`               | Svelte 5 + Vite source, strict TypeScript over app and tests                                                                                                                            |
-| `internal/lyrics/`        | dux-go lookup, normalised payloads, worker pool, fixture                                                                                                                                |
-| `internal/web/static/`    | Fonts and the duck logo; UI styles live with their Svelte components                                                                                                                    |
+| Path                      | Contents                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------- |
+| `cmd/quackster/`          | Entry point, config from env                                                  |
+| `internal/party/`         | SQLite store, queue invariants, playback engine, fake player                  |
+| `internal/party/queries/` | Hand-written SQL; sqlc generates `internal/party/partydb/` from it            |
+| `internal/catalog/`       | `Catalog` interface plus the deterministic fake                               |
+| `internal/web/`           | HTTP handlers, page shells and the versioned API                              |
+| `internal/web/api/`       | `/api/v1` wire DTOs; tygo generates `frontend/src/lib/api-types.ts` from them |
+| `internal/web/appstatic/` | Vite build output embedded by Go; git-ignored except the committed `.gitkeep` |
+| `frontend/`               | Svelte 5 + Vite source, strict TypeScript over app and tests                  |
+| `internal/lyrics/`        | dux-go lookup, normalised payloads, worker pool, fixture                      |
+| `internal/web/static/`    | Fonts and the duck logo; UI styles live with their Svelte components          |
 
 Generated `frontend/src/lib/*-types.ts` and `internal/party/partydb/` files are
 committed so a plain `go build` needs neither tygo nor sqlc.
