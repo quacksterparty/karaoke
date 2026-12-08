@@ -36,11 +36,17 @@
   let hidden = $state(storedHidden());
   let box = $state<HTMLDivElement | null>(null);
   let active = $state(-1);
-  let stepping = $state<"" | "previous" | "next">("");
-  let lineNotice = $state("");
-  let lineFailure = $state("");
+  // A line step and its answer belong to the attempt that asked. A poll that
+  // shows the next song neither blocks its buttons nor repeats the notice.
+  let pending = $state<{ playID: string; direction: 1 | -1 } | null>(null);
+  let outcome = $state<{ playID: string; ok: boolean; message: string } | null>(null);
 
   let playID = $derived(now.play_id);
+  let stepping = $derived(
+    pending !== null && pending.playID === playID ? (pending.direction === 1 ? "next" : "previous") : "",
+  );
+  let lineNotice = $derived(outcome !== null && outcome.playID === playID && outcome.ok ? outcome.message : "");
+  let lineFailure = $derived(outcome !== null && outcome.playID === playID && !outcome.ok ? outcome.message : "");
   let mode = $derived(lyricMode(now.lyrics));
   let timed = $derived(orderedTimedLines(now.lyrics));
   let plain = $derived(now.lyrics.plain);
@@ -108,19 +114,15 @@
   }
 
   async function step(direction: 1 | -1): Promise<void> {
-    if (stepping !== "") {
-      return;
+    if (pending !== null) {
+      return; // one line write at a time, whichever attempt is displayed
     }
-    stepping = direction === 1 ? "next" : "previous";
-    lineNotice = "";
-    lineFailure = "";
-    const result = await stepLine(now.play_id, direction);
-    stepping = "";
-    if (result.ok) {
-      lineNotice = result.message;
-    } else {
-      lineFailure = result.message;
-    }
+    const forPlay = playID;
+    pending = { playID: forPlay, direction };
+    outcome = null;
+    const result = await stepLine(forPlay, direction);
+    pending = null;
+    outcome = { playID: forPlay, ok: result.ok, message: result.message };
   }
 </script>
 
@@ -158,10 +160,10 @@
     </div>
     {#if showsManualControls(now.lyrics)}
       <div class="controls">
-        <Button tone="ghost" onclick={() => void step(-1)} disabled={stepping !== ""}>
+        <Button tone="ghost" onclick={() => void step(-1)} disabled={pending !== null}>
           {stepping === "previous" ? "Backing up…" : "Previous line"}
         </Button>
-        <Button tone="ghost" onclick={() => void step(1)} disabled={stepping !== ""}>
+        <Button tone="ghost" onclick={() => void step(1)} disabled={pending !== null}>
           {stepping === "next" ? "Moving on…" : "Next line"}
         </Button>
       </div>

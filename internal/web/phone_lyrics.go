@@ -141,6 +141,11 @@ func (s *Server) stepLyricLine(ctx context.Context, a lyricActor, playID int64, 
 	if err != nil {
 		return err
 	}
+	if cur == nil {
+		// The song left while this press was in flight. That is a stale attempt,
+		// not a caller who lost the right to edit it.
+		return errLyricStale
+	}
 	if !a.viewer().mayEdit(cur) {
 		return errLyricForbidden
 	}

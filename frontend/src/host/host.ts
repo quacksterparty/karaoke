@@ -1,7 +1,21 @@
+import { ApiError } from "../lib/api";
 import type { HostState, NowPlaying } from "../lib/api-types";
 
 // Small, browser-free decisions the host console makes from a snapshot, so the
 // rules are tested without mounting a component.
+
+/**
+ * sessionLost is the loss of the host role: a missing session (401), or the
+ * host-role refusal (403 "forbidden") Go sends while another role's cookie
+ * remains. Ownership ("not_your_entry"), Origin ("bad_origin") and any other
+ * 403 answer one action, not the role, and must not clear the console.
+ */
+export function sessionLost(err: unknown): boolean {
+  if (!(err instanceof ApiError)) {
+    return false;
+  }
+  return err.status === 401 || (err.status === 403 && err.code === "forbidden");
+}
 
 /** The playback attempt on screen. Skip may name only this one. */
 export function shownAttempt(now: NowPlaying | undefined): string | null {

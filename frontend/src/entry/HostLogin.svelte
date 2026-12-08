@@ -1,57 +1,24 @@
 <!--
-  The host entry screen: a browser that is already signed in goes straight to
-  the console, otherwise the secret is posted in a JSON body and Go sets the
-  HttpOnly host cookie, and the caller says where to land.
+  The host sign-in form: the secret is posted in a JSON body, Go sets the
+  HttpOnly host cookie, and the host route swaps this form for the console.
+  Reading the session belongs to that route, not here.
 -->
 <script lang="ts">
   import Button from "../ui/Button.svelte";
   import Brand from "../ui/Brand.svelte";
   import Page from "../ui/Page.svelte";
-  import { onMount } from "svelte";
-  import { describeEntryError, getSession, hostLogin } from "../lib/api";
+  import { describeEntryError, hostLogin } from "../lib/api";
 
-  let { redirectTo = "/host" }: { redirectTo?: string } = $props();
+  let { signedIn }: { signedIn: () => void } = $props();
 
-  let checking = $state(true);
   let secret = $state("");
   let busy = $state(false);
   let failure = $state("");
   let field = $state<HTMLInputElement | null>(null);
 
-  // Reload restores the role: a signed-in host never sees the form again.
-  onMount(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const session = await getSession();
-        if (cancelled) {
-          return;
-        }
-        if (session.host) {
-          window.location.assign(redirectTo);
-          return;
-        }
-      } catch (err) {
-        // A failed check is not a reason to hide the form; show it and let the
-        // login attempt report its own result.
-        if (!cancelled) {
-          failure = describeEntryError(err);
-        }
-      } finally {
-        if (!cancelled) {
-          checking = false;
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  });
-
+  // The browser is already signed in by the time this form mounts.
   $effect(() => {
-    if (!checking) {
-      field?.focus();
-    }
+    field?.focus();
   });
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -67,8 +34,8 @@
     failure = "";
     try {
       await hostLogin(secret);
-      // Keep the button disabled: the browser is leaving for the console.
-      window.location.assign(redirectTo);
+      // Keep the button disabled: the route is replacing this form.
+      signedIn();
     } catch (err) {
       failure = describeEntryError(err);
       busy = false;
@@ -84,26 +51,22 @@
 <Page narrow>
   <Brand><span class="tag">host</span></Brand>
 
-  {#if checking}
-    <p class="hint" aria-live="polite">Checking sign-in…</p>
-  {:else}
-    {#if failure}
-      <p class="alert" role="alert">{failure}</p>
-    {/if}
-    <form onsubmit={submit}>
-      <label for="secret">Host secret</label>
-      <input
-        id="secret"
-        type="password"
-        bind:value={secret}
-        bind:this={field}
-        autocomplete="current-password"
-        required
-        disabled={busy}
-      />
-      <Button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
-    </form>
+  {#if failure}
+    <p class="alert" role="alert">{failure}</p>
   {/if}
+  <form onsubmit={submit}>
+    <label for="secret">Host secret</label>
+    <input
+      id="secret"
+      type="password"
+      bind:value={secret}
+      bind:this={field}
+      autocomplete="current-password"
+      required
+      disabled={busy}
+    />
+    <Button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
+  </form>
 </Page>
 
 <style>
@@ -111,7 +74,6 @@
   .tag { color: var(--muted); font-size: 0.85rem; font-weight: 400; }
   form { display: flex; flex-direction: column; gap: 0.5rem; }
   p { margin: 0; }
-  .hint { color: var(--muted); }
   .alert { color: var(--danger); }
   input {
     box-sizing: border-box;

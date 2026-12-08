@@ -23,9 +23,13 @@
   let draft = $state("");
   let busy = $state(false);
   let failure = $state("");
+  // Identifies one opening of the dialog: a write from an earlier opening must
+  // not close or clear the one on screen, not even for the same song.
+  let opening = 0;
 
-  // The native dialog mirrors the parent's target: opening starts an empty
-  // draft for that song, closing never loses text on its own.
+  // The native dialog mirrors the parent's target. Opening is the only place a
+  // draft starts, so a snapshot can never clear typed text; closing never loses
+  // it on its own.
   $effect(() => {
     const wanted = target;
     if (dialog === null) {
@@ -40,21 +44,31 @@
     if (dialog.open) {
       return;
     }
-    draft = "";
-    failure = "";
-    busy = false;
+    beginDraft();
     dialog.showModal();
     textarea?.focus();
   });
+
+  // beginDraft runs at the opening boundary and nowhere else.
+  function beginDraft(): void {
+    opening++;
+    draft = "";
+    failure = "";
+    busy = false;
+  }
 
   async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (target === null || busy) {
       return;
     }
+    const shown = opening;
     busy = true;
     failure = "";
     const result = await submit(target, draft);
+    if (shown !== opening) {
+      return; // that dialog was closed and reopened; this write owns neither
+    }
     busy = false;
     if (result.ok) {
       draft = "";
@@ -72,6 +86,12 @@
 <dialog
   bind:this={dialog}
   aria-labelledby="paste-title"
+  oncancel={(event) => {
+    // Escape follows the Cancel button's policy: not while a save is pending.
+    if (busy) {
+      event.preventDefault();
+    }
+  }}
   onclose={() => {
     if (target !== null) {
       close();

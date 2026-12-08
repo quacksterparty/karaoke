@@ -1,34 +1,34 @@
 <!--
-  The /host entry: a browser with a host cookie gets the console, everyone
-  else gets the entry sign-in form and comes back here after signing in. This is
-  navigation only; the API decides what a browser may do.
+  The /host route: the one place that reads the session. A browser with a host
+  cookie gets the console, everyone else gets the sign-in form, which reports
+  back here instead of checking again. This is navigation only; the API decides
+  what a browser may do.
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { getAbortSignal } from "svelte";
   import HostLogin from "../entry/HostLogin.svelte";
   import { getSession } from "../lib/api";
   import Console from "./Console.svelte";
 
   let host = $state<boolean | null>(null);
 
-  // Reload restores the role. A failed check is not a reason to hide the form.
-  onMount(() => {
-    let cancelled = false;
+  // Reload restores the role. The signal dies with this route, so a slow check
+  // cannot answer a screen that already left; a failed check is not a reason to
+  // hide the form, only the API can refuse the login.
+  $effect(() => {
+    const signal = getAbortSignal();
     void (async () => {
       try {
-        const session = await getSession();
-        if (!cancelled) {
+        const session = await getSession(signal);
+        if (!signal.aborted) {
           host = session.host;
         }
       } catch {
-        if (!cancelled) {
+        if (!signal.aborted) {
           host = false;
         }
       }
     })();
-    return () => {
-      cancelled = true;
-    };
   });
 </script>
 
@@ -37,7 +37,7 @@
 {:else if host}
   <Console />
 {:else}
-  <HostLogin redirectTo="/host" />
+  <HostLogin signedIn={() => (host = true)} />
 {/if}
 
 <style>

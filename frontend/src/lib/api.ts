@@ -457,15 +457,19 @@ export function boostRequest(entryID: string): Promise<RoomState> {
 }
 
 /** Who this browser is. The host and guest places are reported separately. */
-export function getSession(): Promise<SessionResponse> {
-  return call("/session", { method: "GET", headers: { accept: "application/json" } }, parseSessionResponse);
+export function getSession(signal?: AbortSignal): Promise<SessionResponse> {
+  return call(
+    "/session",
+    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
+    parseSessionResponse,
+  );
 }
 
 /** Whether the invite is current, and whether this browser already joined it. */
-export function getInvite(invite: string): Promise<InviteResponse> {
+export function getInvite(invite: string, signal?: AbortSignal): Promise<InviteResponse> {
   return call(
     `/invites/${encodeURIComponent(invite)}`,
-    { method: "GET", headers: { accept: "application/json" } },
+    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
     parseInviteResponse,
   );
 }

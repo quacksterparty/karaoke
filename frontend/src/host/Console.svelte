@@ -16,7 +16,7 @@
   import QueueRow from "../ui/QueueRow.svelte";
   import ToastStack from "../ui/ToastStack.svelte";
   import type { PasteTarget, WriteResult } from "../phone-lyrics/lyrics";
-  import { partyLabel, shownAttempt, startBlocked } from "./host";
+  import { partyLabel, sessionLost, shownAttempt, startBlocked } from "./host";
 
   // The push fallback, so a blocked stream still converges.
   const fallbackMs = 12_000;
@@ -47,11 +47,6 @@
   function describe(err: unknown): string {
     // Server refusals already carry the sentence to show.
     return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
-  }
-
-  // An expired host session is a distinct state; a guest is not an outage.
-  function sessionLost(err: unknown): boolean {
-    return err instanceof ApiError && (err.status === 401 || err.status === 403);
   }
 
   // ensureLive subscribes once, from the first accepted revision. Later pushes
@@ -259,6 +254,13 @@
     {/if}
   </section>
 {/snippet}
+
+<svelte:document
+  onvisibilitychange={() => {
+    // Back on screen: a console that slept may have missed the push.
+    if (document.visibilityState === "visible") void feed?.refresh();
+  }}
+/>
 
 <svelte:head>
   <title>Host console · Quackster Karaoke</title>

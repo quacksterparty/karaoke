@@ -198,6 +198,44 @@ func TestAPILyricLineNeedsTheShownAttempt(t *testing.T) {
 	}
 }
 
+// TestAPILyricLineAfterTheLastSong: a line press still in flight when the
+// last song leaves is a stale attempt, not a lost place or an ownership denial.
+func TestAPILyricLineAfterTheLastSong(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	host := h.host()
+	ada := h.guest("Ada")
+	entry := h.lyricsTestEntry(ada)
+	h.pastePlain(t, ada, entry.ID, "one\ntwo\nthree")
+	stale := strconv.FormatInt(h.partyPlayID(t), 10)
+	body := `{"play_id":"` + stale + `","direction":1}`
+
+	p := h.party()
+	if err := h.engine.Skip(t.Context(), p.ID, h.partyPlayID(t)); err != nil {
+		t.Fatalf("skip: %v", err)
+	}
+	if now := h.roomState(ada).Now; now != nil {
+		t.Fatalf("the queue did not empty: %+v", now)
+	}
+
+	// The host's pending Next line lands after the song is gone.
+	res, data := h.apiDo(host, "POST", "/lyrics/line", body)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("host line after the last song: %d %s", res.StatusCode, data)
+	}
+	if got := decode[api.ErrorBody](t, data); got.Code != "stale_attempt" {
+		t.Fatalf("code: %q", got.Code)
+	}
+
+	// A requester's own stale press is answered the same way, and writes nothing.
+	if res, data := h.apiDo(ada, "POST", "/lyrics/line", body); res.StatusCode != http.StatusConflict {
+		t.Fatalf("requester line after the last song: %d %s", res.StatusCode, data)
+	}
+	if line := h.lyricLine(); line != 0 {
+		t.Fatalf("refusal moved the cursor to %d", line)
+	}
+}
+
 // TestAPIManualLinesFromProvider: a provider's plain lyrics have no pasted text
 // row, and they still project and step through the same API as a paste.
 func TestAPIManualLinesFromProvider(t *testing.T) {

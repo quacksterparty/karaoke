@@ -7,7 +7,7 @@
   import Button from "../ui/Button.svelte";
   import Brand from "../ui/Brand.svelte";
   import Page from "../ui/Page.svelte";
-  import { onMount } from "svelte";
+  import { getAbortSignal } from "svelte";
   import { describeEntryError, getInvite, joinParty } from "../lib/api";
 
   let { invite }: { invite: string } = $props();
@@ -20,13 +20,14 @@
   let field = $state<HTMLInputElement | null>(null);
 
   // A dead invite never shows a name form, and a guest that already joined
-  // goes straight back to the room instead of claiming a second name.
-  onMount(() => {
-    let cancelled = false;
+  // goes straight back to the room instead of claiming a second name. The
+  // signal dies with the route, so a slow read cannot answer a form that left.
+  $effect(() => {
+    const signal = getAbortSignal();
     void (async () => {
       try {
-        const found = await getInvite(invite);
-        if (cancelled) {
+        const found = await getInvite(invite, signal);
+        if (signal.aborted) {
           return;
         }
         if (found.joined) {
@@ -34,19 +35,16 @@
           return;
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           invalid = true;
           failure = describeEntryError(err);
         }
       } finally {
-        if (!cancelled) {
+        if (!signal.aborted) {
           checking = false;
         }
       }
     })();
-    return () => {
-      cancelled = true;
-    };
   });
 
   // Focus the name as soon as the form exists, and again after a refusal.
