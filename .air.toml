@@ -6,12 +6,12 @@ tmp_dir = "tmp"
 # would fail here.
 cmd = "go build -o ./tmp/quackster ./cmd/quackster"
 entrypoint = ["./tmp/quackster"]
-include_ext = ["go", "templ", "css", "js"]
-# data/ holds the SQLite database and its WAL files, which change on every
-# request; watching it would rebuild in a loop.
-exclude_dir = ["tmp", "data"]
-# Editing a .templ file must re-render it before the Go build picks it up.
-pre_cmd = ["templ generate ./..."]
+include_ext = ["go", "css", "js", "html"]
+# Ignore database changes and dependency installation; the assembled assets
+# are what Go needs to rebuild.
+exclude_dir = ["tmp", "data", "frontend/node_modules"]
+# The Svelte bundle is embedded, so 'just frontend-build' must run before a
+# frontend change is visible in this binary.
 delay = 300
 
 [misc]

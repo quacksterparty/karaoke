@@ -8,7 +8,6 @@ pkgs.mkShell {
   nativeBuildInputs = with pkgs; [
     go
     gopls
-    templ
     sqlc
     golangci-lint
     nodejs_24

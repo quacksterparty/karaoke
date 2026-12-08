@@ -9,45 +9,35 @@ import (
 	"time"
 
 	"quackster/internal/party"
+	"quackster/internal/web/api"
 )
 
 // sseHeartbeat keeps proxies from closing an idle stream.
 const sseHeartbeat = 20 * time.Second
 
-// Event is the push payload the pages parse: {kind, revision, play_id} and
-// nothing else, because a page re-fetches its own fragment on a new revision.
-//
-// Exported so tygo can generate the matching TypeScript in
-// static/stage-types.ts; keep the json tags and that file in step via 'just gen'.
-type Event struct {
-	Kind     string `json:"kind"`
-	Revision int64  `json:"revision"`
-	PlayID   int64  `json:"play_id"`
-}
-
-// events is the push channel: one stream per open page. Events carry only
-// {kind, revision, play_id} — the page re-fetches its own fragment when the
+// events is the push channel: one stream per open route. Events carry only
+// {kind, revision, play_id} — the route re-fetches its own snapshot when the
 // revision is newer, so there is no replay buffer and a duplicate is harmless.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
 	switch kind {
 	case "stage", "host":
 		if !s.hostSession(r) {
-			http.Error(w, "host only", http.StatusForbidden)
+			writeAPIError(w, http.StatusForbidden, "forbidden", "Sign in as the host to open this stream.")
 			return
 		}
 	case "room":
 		if _, _, ok := s.guestSession(r); !ok {
-			http.Error(w, "not signed in", http.StatusForbidden)
+			writeAPIError(w, http.StatusUnauthorized, "unauthenticated", "Open your party invite link to join the queue.")
 			return
 		}
 	default:
-		http.Error(w, "kind must be stage, host or room", http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "bad_request", "kind must be stage, host or room.")
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "internal", "Streaming is not supported here.")
 		return
 	}
 
@@ -66,7 +56,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return true // duplicate or replayed revision: the client would redraw nothing
 		}
 		last = ev.Revision
-		data, err := json.Marshal(Event{Kind: kind, Revision: ev.Revision, PlayID: ev.PlayID})
+		data, err := json.Marshal(api.Event{
+			Kind:     kind,
+			Revision: strconv.FormatInt(ev.Revision, 10),
+			PlayID:   strconv.FormatInt(ev.PlayID, 10),
+		})
 		if err != nil {
 			return false
 		}

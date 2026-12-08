@@ -5,15 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"quackster/internal/party"
+	"quackster/internal/web/api"
 )
 
-// sseStream reads one /events response as the parsed events a browser would see.
+// sseStream reads one /api/v1/events response as the events a browser would see.
 type sseStream struct {
 	events <-chan party.Change
 }
@@ -45,13 +46,18 @@ func (h *harness) sse(c *http.Client, path string) *sseStream {
 		for scanner.Scan() {
 			line := scanner.Text()
 			if !strings.HasPrefix(line, "data: ") {
-				continue // "event: change" and the heartbeat comment
+				continue // heartbeat comment
 			}
-			var event Event
+			var event api.Event
 			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil {
 				return
 			}
-			out <- party.Change{Revision: event.Revision, PlayID: event.PlayID}
+			revision, revErr := strconv.ParseInt(event.Revision, 10, 64)
+			playID, playErr := strconv.ParseInt(event.PlayID, 10, 64)
+			if revErr != nil || playErr != nil {
+				return // the decimal-string contract broke
+			}
+			out <- party.Change{Revision: revision, PlayID: playID}
 		}
 	}()
 	return &sseStream{events: out}
@@ -86,20 +92,20 @@ func TestEventsRequireAuth(t *testing.T) {
 	host := h.host()
 	h.party()
 
-	if res, _ := h.get(h.client(), "/events?kind=host"); res.StatusCode != http.StatusForbidden {
-		t.Fatalf("host stream without host cookie: %d", res.StatusCode)
+	if res, data := h.apiDo(h.client(), "GET", "/events?kind=host", ""); res.StatusCode != http.StatusForbidden || !json.Valid(data) {
+		t.Fatalf("host stream without host cookie: %d %s", res.StatusCode, data)
 	}
-	if res, _ := h.get(h.client(), "/events?kind=stage"); res.StatusCode != http.StatusForbidden {
-		t.Fatalf("stage stream without host cookie: %d", res.StatusCode)
+	if res, data := h.apiDo(h.client(), "GET", "/events?kind=stage", ""); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("stage stream without host cookie: %d %s", res.StatusCode, data)
 	}
-	if res, _ := h.get(h.client(), "/events?kind=room"); res.StatusCode != http.StatusForbidden {
-		t.Fatalf("room stream without guest cookie: %d", res.StatusCode)
+	if res, data := h.apiDo(h.client(), "GET", "/events?kind=room", ""); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("room stream without guest cookie: %d %s", res.StatusCode, data)
 	}
-	if res, _ := h.get(host, "/events?kind=room"); res.StatusCode != http.StatusForbidden {
+	if res, _ := h.apiDo(host, "GET", "/events?kind=room", ""); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("host cookie opened the guest stream: %d", res.StatusCode)
 	}
-	if res, _ := h.get(host, "/events?kind=everything"); res.StatusCode != http.StatusBadRequest {
-		t.Fatalf("unknown kind: %d", res.StatusCode)
+	if res, data := h.apiDo(host, "GET", "/events?kind=everything", ""); res.StatusCode != http.StatusBadRequest || !json.Valid(data) {
+		t.Fatalf("unknown kind: %d %s", res.StatusCode, data)
 	}
 }
 
@@ -107,15 +113,13 @@ func TestEventsDeliverMutation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
-	if res, _ := h.post(host, "/host/start-party", nil); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("start party: %d", res.StatusCode)
-	}
+	h.hostActionDo(host, "/host/party", "")
 	ada := h.guest("Ada")
 	p, _ := h.store.Party(t.Context())
 
-	stream := h.sse(host, fmt.Sprintf("/events?kind=host&since=%d", p.Revision))
-	if res, _ := h.post(ada, "/room/requests", url.Values{"track": {"f1"}}); res.StatusCode != http.StatusOK {
-		t.Fatalf("request: %d", res.StatusCode)
+	stream := h.sse(host, fmt.Sprintf("/api/v1/events?kind=host&since=%d", p.Revision))
+	if res, data := h.apiDo(ada, "POST", "/room/requests", `{"track_id":"f1"}`); res.StatusCode != http.StatusOK {
+		t.Fatalf("request: %d %s", res.StatusCode, data)
 	}
 	ev := stream.next(t)
 	if ev.Revision <= p.Revision || ev.PlayID != p.ActivePlay {
@@ -123,10 +127,8 @@ func TestEventsDeliverMutation(t *testing.T) {
 	}
 
 	// The guest stream sees the same revision change.
-	guest := h.sse(ada, fmt.Sprintf("/events?kind=room&since=%d", ev.Revision))
-	if res, _ := h.post(host, "/host/play", nil); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("play: %d", res.StatusCode)
-	}
+	guest := h.sse(ada, fmt.Sprintf("/api/v1/events?kind=room&since=%d", ev.Revision))
+	h.hostActionDo(host, "/host/play", "")
 	if ev2 := guest.next(t); ev2.Revision <= ev.Revision {
 		t.Fatalf("guest stream did not move: %+v after %+v", ev2, ev)
 	}
@@ -136,11 +138,11 @@ func TestEventsDuplicateReplayIsQuiet(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
-	h.post(host, "/host/start-party", nil)
+	h.hostActionDo(host, "/host/party", "")
 	p, _ := h.store.Party(t.Context())
 
 	// A reconnect with the revision the page already rendered replays nothing.
-	stream := h.sse(host, fmt.Sprintf("/events?kind=host&since=%d", p.Revision))
+	stream := h.sse(host, fmt.Sprintf("/api/v1/events?kind=host&since=%d", p.Revision))
 	stream.quiet(t)
 
 	// A duplicate publish carries a revision the client already has.
@@ -158,35 +160,28 @@ func TestEventsDuplicateReplayIsQuiet(t *testing.T) {
 }
 
 // TestPollingStillResyncs is the fallback path: with no stream open at all the
-// HTMX fragments and /stage/state still move.
+// snapshots still move on their own reads.
 func TestPollingStillResyncs(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
-	h.post(host, "/host/start-party", nil)
+	h.hostActionDo(host, "/host/party", "")
 	ada := h.guest("Ada")
-	h.post(ada, "/room/requests", url.Values{"track": {"f1"}})
-	h.post(ada, "/room/requests", url.Values{"track": {"f2"}})
-	h.post(host, "/host/play", nil)
-
-	_, body := h.get(host, "/host/live")
-	if !strings.Contains(body, "Dancing Queen") {
-		t.Fatalf("host fragment before skip: %s", body)
+	for _, track := range []string{"f1", "f2"} {
+		h.apiDo(ada, "POST", "/room/requests", `{"track_id":"`+track+`"}`)
 	}
-	if res, _ := h.post(host, "/host/skip", nil); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("skip: %d", res.StatusCode)
+	playing := h.hostActionDo(host, "/host/play", "")
+	if playing.Now == nil || playing.Now.Title != "Dancing Queen" {
+		t.Fatalf("host snapshot before skip: %+v", playing.Now)
 	}
-	_, body = h.get(host, "/host/live")
-	if !strings.Contains(body, "Bohemian Rhapsody") || strings.Contains(body, "Dancing Queen") {
-		t.Fatalf("host fragment after skip: %s", body)
+	if skipped := h.hostActionDo(host, "/host/skip", `{"play_id":"`+playing.Now.PlayID+`"}`); skipped.Now == nil || skipped.Now.Title != "Bohemian Rhapsody" {
+		t.Fatalf("host snapshot after skip: %+v", skipped.Now)
 	}
-	_, body = h.get(ada, "/room/now")
-	if !strings.Contains(body, "Bohemian Rhapsody") {
-		t.Fatalf("guest now fragment after skip: %s", body)
+	if room := h.roomState(ada); room.Now == nil || room.Now.Title != "Bohemian Rhapsody" {
+		t.Fatalf("guest snapshot after skip: %+v", room.Now)
 	}
-	_, body = h.get(host, "/stage/state")
-	if !strings.Contains(body, "Bohemian Rhapsody") {
-		t.Fatalf("stage state after skip: %s", body)
+	if stage := h.stageStateOf(host, ""); stage.Track == nil || stage.Track.Title != "Bohemian Rhapsody" {
+		t.Fatalf("stage after skip: %+v", stage.Track)
 	}
 }
 
@@ -196,32 +191,22 @@ func TestEndPartyReachesTheStage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
-	h.post(host, "/host/start-party", nil)
+	h.hostActionDo(host, "/host/party", "")
 	ada := h.guest("Ada")
-	h.post(ada, "/room/requests", url.Values{"track": {"f1"}})
-	h.post(host, "/host/play", nil)
+	h.apiDo(ada, "POST", "/room/requests", `{"track_id":"f1"}`)
+	h.hostActionDo(host, "/host/play", "")
 
-	_, body := h.get(host, "/stage/state")
-	var before StageState
-	if err := json.Unmarshal([]byte(body), &before); err != nil {
-		t.Fatal(err)
-	}
+	before := h.stageStateOf(host, "")
 	if before.Track == nil {
 		t.Fatal("stage is not showing the playing song")
 	}
-	if res, _ := h.post(host, "/host/end-party", nil); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("end party: %d", res.StatusCode)
-	}
-	_, body = h.get(host, "/stage/state")
-	var after StageState
-	if err := json.Unmarshal([]byte(body), &after); err != nil {
-		t.Fatal(err)
-	}
-	if after.Revision <= before.Revision {
-		t.Fatalf("revision after end = %d, was %d; the stage would ignore it", after.Revision, before.Revision)
+	h.hostActionDo(host, "/host/end", "")
+	after := h.stageStateOf(host, "")
+	if decimalID(t, after.Revision) <= decimalID(t, before.Revision) {
+		t.Fatalf("revision after end = %s, was %s; the stage would ignore it", after.Revision, before.Revision)
 	}
 	if after.Track != nil {
-		t.Fatalf("stage still has a track: %s", body)
+		t.Fatalf("stage still has a track: %+v", after.Track)
 	}
 }
 
@@ -231,19 +216,35 @@ func TestEventsSyncOnConnect(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	host := h.host()
-	h.post(host, "/host/start-party", nil)
+	h.hostActionDo(host, "/host/party", "")
 	ada := h.guest("Ada")
-	h.post(ada, "/room/requests", url.Values{"track": {"f1"}})
-	h.post(host, "/host/play", nil)
+	h.apiDo(ada, "POST", "/room/requests", `{"track_id":"f1"}`)
+	h.hostActionDo(host, "/host/play", "")
 	p, _ := h.store.Party(t.Context())
 
-	stream := h.sse(host, fmt.Sprintf("/events?kind=stage&since=%d", p.Revision-1))
+	stream := h.sse(host, fmt.Sprintf("/api/v1/events?kind=stage&since=%d", p.Revision-1))
 	if ev := stream.next(t); ev.Revision != p.Revision || ev.PlayID != p.ActivePlay {
 		t.Fatalf("connect sync = %+v, party = %+v", ev, p)
 	}
 	// A stream with no since at all is synced too.
-	stream = h.sse(ada, "/events?kind=room")
+	stream = h.sse(ada, "/api/v1/events?kind=room")
 	if ev := stream.next(t); ev.Revision != p.Revision {
 		t.Fatalf("sync without since = %+v", ev)
+	}
+}
+
+// TestEventsWriteTypedErrors pins the API error shape before a stream starts.
+func TestEventsWriteTypedErrors(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	res, data := h.apiDo(h.client(), "GET", "/events?kind=room", "")
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stranger stream: %d %s", res.StatusCode, data)
+	}
+	if got := decode[api.ErrorBody](t, data); got.Code != "unauthenticated" {
+		t.Fatalf("stranger code: %q", got.Code)
+	}
+	if got := res.Header.Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("content type: %q", got)
 	}
 }

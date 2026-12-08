@@ -3,7 +3,6 @@ module quackster
 go 1.27.3
 
 require (
-	github.com/a-h/templ v0.3.1118
 	github.com/duxlabs-dev/dux-go v1.6.3-0.20261202211837-7e490b384678
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	go.uber.org/goleak v1.3.0

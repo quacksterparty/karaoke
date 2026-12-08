@@ -11,17 +11,26 @@ development and tests.
 
 ## Requirements
 
-- Nix with flakes. `flake.lock` pins the Go 1.27 toolchain, templ 0.3.1118,
-  sqlc 1.31.1, golangci-lint, node and just, so there is nothing else to
-  install: `nix develop`, or `direnv allow` once.
+- Nix with flakes. `flake.lock` pins the Go 1.27 toolchain, sqlc 1.31.1,
+  tygo, golangci-lint, node and just, so there is nothing else to install:
+  `nix develop`, or `direnv allow` once.
 - No Node runtime in production.
 
 Build with `CGO_ENABLED=0`: the SQLite driver (`modernc.org/sqlite`) is pure Go
 and this toolchain has no gcc.
 
+The Svelte 5 frontend in `frontend/` is compiled by Vite and embedded in the Go
+binary, so `just build` runs `npm ci`, the Vite build and then `go build`: a
+build machine needs Node, a deployed binary does not. A plain `go build` still
+works; without a frontend build the page routes answer 503 instead of serving
+an empty shell.
+
 ## Run
 
+From the Nix devshell, build the binary with its frontend before starting it:
+
 ```sh
+just build
 export HOST_SECRET="$(head -c 24 /dev/urandom | base64)"
 export PUBLIC_URL="http://localhost:8080"   # https required off loopback
 export DATA_DIR="./data"
@@ -34,20 +43,18 @@ export DATA_DIR="./data"
 set -a; . ~/.config/quackster/ma.env; set +a   # MA_TOKEN=...
 export MA_URL="https://music.peeraten.net"
 
-export HOST_SECRET="$(head -c 24 /dev/urandom | base64)"
-export PUBLIC_URL="http://localhost:8080"   # https required off loopback
-export DATA_DIR="./data"
-
-CGO_ENABLED=0 go run ./cmd/quackster
+./quackster
 ```
 
 Without `MA_URL` and `MA_TOKEN` Quackster starts on the deterministic fake
 player, which is useful for UI work and tests.
 
-`just dev` is the development path: it rebuilds on Go and templ edits, sources
-`~/.config/quackster/ma.env`, sets `MA_URL` to `https://music.peeraten.net` and
-defaults `HOST_SECRET` to `dev` (loopback only). Nothing in the repo reads that
-file — it is sourced into the server's environment and never printed.
+`just dev` builds the frontend once, rebuilds Go on source and asset edits,
+and sources `~/.config/quackster/ma.env`, sets `MA_URL` to
+`https://music.peeraten.net` and defaults `HOST_SECRET` to `dev` (loopback
+only). Run `just frontend-build` after a frontend change so the embedded bundle
+is current. Nothing in the repo reads that file — it is sourced into the
+server's environment and never printed.
 
 1. Open `/host`, sign in with `HOST_SECRET`. Before any party exists, **Room
    output** lists the usable players; press **Use** to bind one (needs a party
@@ -62,25 +69,46 @@ file — it is sourced into the server's environment and never printed.
 Everything runs from the devshell; `just ci` is what CI runs.
 
 ```sh
-nix develop        # go, templ, sqlc, golangci-lint, node, just, treefmt
-just ci            # regenerate, format-check, lint, vet, test, node, build
-just gen           # templ generate && sqlc generate after a .templ or .sql edit
+nix develop        # go, sqlc, tygo, golangci-lint, node, just, treefmt
+just ci            # regenerate, format-check, lint, vet, test, frontend, build
+just gen           # sqlc generate && tygo generate after a .sql or api DTO edit
 just fmt           # treefmt: gofmt, nixfmt, statix, deadnix
+
+just build         # vite build, then the Go binary with the app embedded
+just frontend-check # svelte-check + strict tsc, then vitest
 
 nix fmt            # the same formatter, without entering the shell
 nix flake check    # the formatter in --fail-on-change mode
 ```
 
 `just gen-check` regenerates and then fails when the committed output moved, so
-a `.templ` or `queries/*.sql` edit that never got regenerated cannot land.
+a `queries/*.sql` or api DTO edit that never got regenerated cannot land.
 
 Outside Nix, the versions above also run as
-`go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./...` and
 `go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`; config is
 `sqlc.yaml`, queries are in `internal/party/queries/`.
 
 The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 `TestMain`), so anything that starts a loop must close it when the test ends.
+
+## Frontend
+
+The browser UI is Svelte 5 with strict TypeScript (`frontend/`), built by Vite
+and embedded in the Go binary. Go serves one shell at the canonical routes
+(`/join/{invite}`, `/room`, `/host`, `/stage`) and its hashed assets under
+`/assets/`; a route guard keeps its HTTP status (404 bad invite, 403 without
+the role) and the API decides what a browser may do.
+
+- Browser calls live under `/api/v1` and answer a stable `{ code, message }` on
+  failure. `internal/web/api/types.go` is the wire contract, including the
+  `/api/v1/events` push event; `just gen` regenerates
+  `frontend/src/lib/api-types.ts` and `frontend/src/lib/lyric-types.ts`, and
+  `just gen-check` fails when the result is stale. Add endpoints and DTOs
+  there, never a second handwritten interface.
+- No OpenAPI: the Tygo pipeline already covers these payloads, and the HTTP
+  contract is pinned by Go tests against the real handlers.
+- Check a changed component with the pinned autofixer:
+  `npx @sveltejs/mcp@0.1.31 svelte-autofixer frontend/src/room/Room.svelte --svelte-version 5.60.2`.
 
 ## Layout
 
@@ -90,12 +118,15 @@ The Go tests fail on a leaked goroutine (`go.uber.org/goleak` in each package's
 | `internal/party/`         | SQLite store, queue invariants, playback engine, fake player                                                                                                                            |
 | `internal/party/queries/` | Hand-written SQL; sqlc generates `internal/party/partydb/` from it                                                                                                                      |
 | `internal/catalog/`       | `Catalog` interface plus the deterministic fake                                                                                                                                         |
-| `internal/web/`           | HTTP handlers, templ pages, bundled HTMX/CSS                                                                                                                                            |
+| `internal/web/`           | HTTP handlers, page shells and the versioned API                                                                                                                                        |
+| `internal/web/api/`       | `/api/v1` wire DTOs; tygo generates `frontend/src/lib/api-types.ts` from them                                                                                                            |
+| `internal/web/appstatic/` | Vite build output embedded by Go; git-ignored except the committed `.gitkeep`                                                                                                            |
+| `frontend/`               | Svelte 5 + Vite source, strict TypeScript over app and tests                                                                                                                            |
 | `internal/lyrics/`        | dux-go lookup, normalised payloads, worker pool, fixture                                                                                                                                |
-| `internal/web/static/`    | `htmx.min.js` 2.0.4, `app.css`, `lyrics.js` (timing, tested), `stage-state.js` (stage state, tested), `stage.js`, `qr.js`, `accent.js`, `dom.js`, `events.js` (push, tested), `live.js` |
+| `internal/web/static/`    | Fonts and the duck logo; UI styles live with their Svelte components                                                                                                                    |
 
-Generated `*_templ.go` and `internal/party/partydb/` files are committed so a
-plain `go build` needs neither templ nor sqlc.
+Generated `frontend/src/lib/*-types.ts` and `internal/party/partydb/` files are
+committed so a plain `go build` needs neither tygo nor sqlc.
 
 ## Playback spike (milestone 0, done)
 

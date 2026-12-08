@@ -3,11 +3,27 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Every tool here comes from the flake devshell; this file only orders them.
 export CGO_ENABLED := "0"
 
-# Regenerate the templ pages, the sqlc query layer and the browser payload types.
+# Regenerate the sqlc query layer and the browser payload types.
 gen:
-    templ generate ./...
     sqlc generate
     tygo generate
+
+# Install the pinned Svelte toolchain. The lockfile is the only version source.
+frontend-deps:
+    npm --prefix frontend ci
+
+# Clear the previous build, keeping the committed .gitkeep the Go embed needs.
+frontend-clean:
+    rm -rf internal/web/appstatic/index.html internal/web/appstatic/assets
+
+# Build the Svelte app into internal/web/appstatic before Go embeds it.
+frontend-build: frontend-clean frontend-deps
+    npm --prefix frontend run build
+
+# Strict TypeScript and component checks over app and tests, then the tests.
+frontend-check: frontend-deps
+    npm --prefix frontend run check
+    npm --prefix frontend run test
 
 # Format Go and Nix: gofmt, nixfmt, statix, deadnix.
 fmt:
@@ -26,15 +42,7 @@ vet:
 test:
     go test ./...
 
-node:
-    node --test internal/web/static/*.test.js
-
-# Type-check the browser scripts against the generated payload types. No emit:
-# the served assets stay plain .js.
-check-js:
-    tsc -p tsconfig.json
-
-build:
+build: frontend-build
     go build ./cmd/quackster
 
 # Needs the network: queries the Go vulnerability database.
@@ -45,9 +53,9 @@ vuln:
 # prints this file; it is only sourced into the dev server's environment.
 ma_env := env("HOME", ".") / ".config" / "quackster" / "ma.env"
 
-# Live reload: rebuilds on Go and templ edits. HOST_SECRET defaults to "dev",
-# which is only safe because this listens on loopback.
-dev:
+# Build the initial embedded bundle before Air starts. Run 'just frontend-build'
+# after frontend edits so Air sees new assets. The dev secret is safe on loopback only.
+dev: frontend-build
     #!/usr/bin/env bash
     set -euo pipefail
     set -a
@@ -61,11 +69,11 @@ dev:
 gen-check: gen
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -n "$(git status --porcelain -- internal/party/partydb 'internal/web/*_templ.go' 'internal/web/static/*-types.ts')" ]; then
+    if [ -n "$(git status --porcelain -- internal/party/partydb 'frontend/src/lib/api-types.ts' 'frontend/src/lib/lyric-types.ts')" ]; then
         echo "generated code is stale; run 'just gen' and commit the result" >&2
         exit 1
     fi
 
 # What CI runs, cheapest failure first.
-ci: gen-check fmt-check lint vet test node check-js build
+ci: gen-check fmt-check lint vet test frontend-check build
     @echo "ci: ok"

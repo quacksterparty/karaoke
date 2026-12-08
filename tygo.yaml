@@ -1,21 +1,24 @@
 # TypeScript types for the JSON the browser consumes, generated from the Go
 # structs that produce it: 'just gen' writes them, 'just gen-check' fails when
-# they are stale. The output is type-only; the browser still loads plain .js.
+# they are stale.
 packages:
-  # The lyric payload nested inside the stage state.
+  # The lyric payload nested inside the room, host and stage snapshots.
   - path: "quackster/internal/lyrics"
     include_files:
       - lyrics.go
-    output_path: "internal/web/static/lyric-types.ts"
+    output_path: "frontend/src/lib/lyric-types.ts"
     preserve_comments: types
 
-  # The /stage/state contract the stage polls.
-  - path: "quackster/internal/web"
+  # The /api/v1 wire contract, including the SSE invalidation event, the Svelte
+  # client imports. Its own package so the output stays one self-contained file
+  # per generated contract.
+  - path: "quackster/internal/web/api"
     include_files:
-      - lyrics.go
-      - events.go
-    output_path: "internal/web/static/stage-types.ts"
+      - types.go
+    output_path: "frontend/src/lib/api-types.ts"
     preserve_comments: types
+    # The stage snapshot nests the stage's lyric payload: one generator, one
+    # shape, so a lyric field change cannot drift between the two contracts.
     type_mappings:
       lyrics.Payload: Payload
     frontmatter: |

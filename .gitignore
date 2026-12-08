@@ -6,3 +6,9 @@ data/
 result
 result-*
 tmp/
+
+# The Svelte toolchain and its build output are installed/generated, never
+# committed. .gitkeep stays so the Go embed has a directory in a fresh clone.
+/frontend/node_modules/
+/internal/web/appstatic/*
+!/internal/web/appstatic/.gitkeep
