@@ -14,7 +14,7 @@
   import { accentFrom } from "./accent";
   import { browserClock, createStageOrder, createStagePoller } from "./controller";
   import type { StagePoller } from "./controller";
-  import { wordUnits } from "./lyrics";
+  import LyricTrack from "./LyricTrack.svelte";
   import { createPaint } from "./paint";
   import type { StageRefs } from "./paint";
   import QrBox from "./QrBox.svelte";
@@ -119,20 +119,26 @@
     }
     ready = true;
     ensureLive(payload.revision);
-    if (dirty.length === 0) {
-      return true; // a poll that changed nothing redraws nothing
-    }
     mode = stage.mode;
-    lyrics = stage.lyrics;
-    if (dirty.includes("idle")) {
+    // An equal lyric payload keeps the same DOM and the same layout: only a new
+    // attempt or new lines hand the track a new object.
+    if (stage.lyrics !== lyrics) {
+      lyrics = stage.lyrics;
+    }
+    // The view metadata follows every accepted read, not only the parts the
+    // payload marked dirty: a second song changes the queue while the attempt
+    // and its lyrics stay the same, and a QR move changes nothing else.
+    if (stage.mode === "idle") {
       idle = payload.idle ?? null;
       output = payload.output;
-      queue = payload.queue;
+    } else {
+      const track = payload.track ?? null;
+      // A no-op read must not restart the cover art or its accent.
+      if (track === null || JSON.stringify(track) !== JSON.stringify(song)) {
+        song = track;
+      }
     }
-    if (dirty.includes("song")) {
-      song = payload.track ?? null;
-      queue = payload.queue;
-    }
+    queue = payload.queue;
     const placement = { url: payload.qr, x: payload.qr_x, y: payload.qr_y, size: payload.qr_size };
     if (
       placement.url !== qr.url ||
@@ -218,39 +224,7 @@
       <div class="scrim"></div>
       <div class="stage-body">
         {#if mode === "track"}
-          <div class="lyric-viewport" bind:this={viewportEl}>
-            <div class="lyric-track" bind:this={trackEl}>
-              {#if layout}
-                {#each layout.slots as slot (slot.key)}
-                  {#if slot.kind === "ring"}
-                    <div class="ring-slot off">
-                      <div class="ring"><span class="ring-count"></span></div>
-                    </div>
-                  {:else if slot.kind === "block"}
-                    <div class="lyric-block">
-                      <!-- Rows and words are positional: the sung state of a
-                           position is what changes, never which word it is. -->
-                      {#each slot.lines as line, row (row)}
-                        <p class="lyric-line">
-                          {#if line.words !== undefined && line.words.length > 0}
-                            {#each wordUnits(line.words) as word, index (index)}
-                              <span class="word">{word.text}</span>
-                            {/each}
-                          {:else}
-                            {line.text}
-                          {/if}
-                        </p>
-                      {/each}
-                    </div>
-                  {:else if slot.kind === "line"}
-                    <div class="lyric-block"><p class="lyric-line">{slot.text}</p></div>
-                  {:else}
-                    <p class="lyric-block placeholder">{slot.text}</p>
-                  {/if}
-                {/each}
-              {/if}
-            </div>
-          </div>
+          <LyricTrack {layout} bind:viewport={viewportEl} bind:track={trackEl} />
         {:else if ready}
           <div class="idle">
             <h1 class="brand">
@@ -409,151 +383,6 @@
     justify-content: center;
     min-height: 0;
     padding: 5vh 4vw 0;
-  }
-
-  .lyric-viewport {
-    position: relative;
-    /* The full padded width: an active line is never wrapped, so a long one
-       needs the room rather than a smaller size. */
-    width: 100%;
-    height: min(54vh, 34rem);
-    overflow: hidden;
-    -webkit-mask-image: linear-gradient(
-      transparent,
-      #000 14%,
-      #000 86%,
-      transparent
-    );
-    mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
-  }
-
-  .lyric-track {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.7rem;
-    will-change: transform;
-    /* The slide. This is the only place its timing lives: a line change writes
-       the aim once and the browser eases it. */
-    transition: transform 800ms cubic-bezier(0.22, 0.85, 0.3, 1);
-  }
-
-  .lyric-block {
-    width: 100%;
-    text-align: center;
-    color: var(--muted);
-    font-weight: 650;
-    font-size: clamp(1rem, 1.9vw, 1.8rem);
-    /* A length, not a ratio: the active line then grows without pushing the other
-       lines around, so the aim it slides to has stopped moving. */
-    line-height: calc(clamp(1rem, 1.9vw, 1.8rem) * 1.22);
-    /* One row, always. A line that wrapped would re-wrap when it grows, so the
-       track gives it width instead; anything past the screen is clipped at the
-       viewport edge rather than pushed onto a second row. */
-    white-space: nowrap;
-    opacity: 0.55;
-    /* Slow fade out of the accent; the active rule fades in quickly. */
-    transition:
-      color 1400ms ease,
-      opacity 1400ms ease,
-      font-size 300ms ease;
-  }
-
-  .lyric-block:global(.active) {
-    color: var(--accent);
-    font-weight: 800;
-    font-size: clamp(1.6rem, 3.6vw, 3.2rem);
-    opacity: 1;
-    /* Air around the grown block, proportional to its size via em. Keep it out of
-       the transitions: an animated margin would move the slide's aim mid-flight. */
-    margin-block: 0.4em;
-    /* A block that carries several written lines must not stack them on top of
-       each other, which is what the base rule's small line height does at this
-       size. A length, not a ratio: the font-size transition must not drag the row
-       height along after the aim has been set. */
-    line-height: calc(clamp(1.6rem, 3.6vw, 3.2rem) * 1.15);
-    transition:
-      color 320ms ease,
-      opacity 320ms ease,
-      font-size 300ms ease;
-  }
-
-  .lyric-block:global(.gone) {
-    opacity: 0.35;
-  }
-
-  /* A "no lyrics"/"instrumental" message is the only thing on the stage, so it
-     carries the accent and full contrast instead of the dim inactive lyric look. */
-  .lyric-block.placeholder {
-    color: var(--accent);
-    opacity: 1;
-  }
-
-  .lyric-line {
-    margin: 0;
-  }
-
-  .lyric-block:global(.active) .word {
-    color: var(--text);
-    transition: color 900ms ease;
-  }
-
-  .lyric-block:global(.active) .word:global(.sung) {
-    color: var(--accent);
-  }
-
-  /* The countdown sits in the lyric slot, where the next line would appear. */
-  /* The countdown is a slot in the lyric track: it slides in like a line. */
-  .ring-slot {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    width: 100%;
-    padding: 0.2rem 0;
-    transition: opacity 300ms ease;
-  }
-
-  .ring-slot.off {
-    opacity: 0;
-  }
-
-  .ring-slot:global([hidden]) {
-    display: none;
-  }
-
-  .ring {
-    position: relative;
-    width: clamp(2.8rem, 6vh, 4rem);
-    aspect-ratio: 1;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    background: conic-gradient(
-      var(--accent) calc(var(--p, 0) * 1%),
-      rgba(255, 255, 255, 0.14) 0
-    );
-    transition: opacity 200ms ease;
-  }
-
-  .ring::before {
-    content: "";
-    position: absolute;
-    inset: 9%;
-    border-radius: 50%;
-    background: black;
-  }
-
-  .ring-count {
-    position: relative;
-    font-weight: 800;
-    font-size: clamp(0.9rem, 1.4vw, 1.2rem);
-    color: var(--accent);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ring:global(.held) {
-    opacity: 0.6;
   }
 
   .next-row {
@@ -739,6 +568,6 @@
   .who { max-width: 6rem; color: var(--muted); font-size: 0.8rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .song { flex: 1; min-width: 0; }
   @media (prefers-reduced-motion: reduce) {
-    .art, .lyric-track, .lyric-block, .lyric-block:global(.active), .word, .ring-slot, .ring, .progress-fill { transition: none; }
+    .art, .progress-fill { transition: none; }
   }
 </style>

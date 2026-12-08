@@ -33,19 +33,23 @@
 
   // Plain handles: only the geometry and the resize class render.
   let midDrag = false;
+  // The server placement this box last applied, so its own edits never read
+  // back into the effect as if they were a server change.
+  let placed: QrGeometry | null = null;
   let start: { pointerX: number; pointerY: number; from: QrGeometry; resizing: boolean } | null = null;
   let saveTimer: number | null = null;
 
   // The server's placement wins whenever it changes and nobody is dragging;
-  // the host's own drag stays on screen until the next one arrives.
+  // the host's own nudge or drag stays on screen until the next save lands.
   $effect(() => {
     const next = fitted(saved, { width: window.innerWidth, height: window.innerHeight });
     if (midDrag) {
       return;
     }
-    if (next.x === geo.x && next.y === geo.y && next.size === geo.size) {
+    if (placed !== null && next.x === placed.x && next.y === placed.y && next.size === placed.size) {
       return;
     }
+    placed = next;
     geo = next;
   });
 
@@ -55,13 +59,13 @@
     }
   });
 
-  function scheduleSave(): void {
+  function scheduleSave(geometry: QrGeometry): void {
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
     }
     saveTimer = window.setTimeout(() => {
       saveTimer = null;
-      onSave(geo);
+      onSave(geometry);
     }, SAVE_DELAY_MS);
   }
 
@@ -107,11 +111,14 @@
     if (start === null) {
       return;
     }
+    // Capture the geometry this gesture produced before any later read can
+    // replace it.
+    const placedAt = { x: geo.x, y: geo.y, size: geo.size };
     start = null;
     midDrag = false;
     resizing = false;
     onDragChange(false);
-    onSave({ x: geo.x, y: geo.y, size: geo.size });
+    onSave(placedAt);
   }
 
   function keyDown(event: KeyboardEvent): void {
@@ -121,7 +128,7 @@
     }
     event.preventDefault();
     geo = next;
-    scheduleSave();
+    scheduleSave(next);
   }
 
   function reflow(): void {
