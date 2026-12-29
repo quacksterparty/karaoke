@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -152,6 +153,48 @@ func (c denseCatalog) Search(_ context.Context, _ string, limit int) ([]catalog.
 
 func (c denseCatalog) Lookup(_ context.Context, id string) (catalog.Track, error) {
 	return catalog.Track{}, catalog.ErrNotFound
+}
+
+type coverCatalog struct{ *catalog.Fake }
+
+func (coverCatalog) Cover(_ context.Context, id string) (catalog.Cover, error) {
+	switch id {
+	case "good":
+		return catalog.Cover{ContentType: "image/jpeg", Data: []byte("jpeg")}, nil
+	case "broken":
+		return catalog.Cover{}, errors.New("provider exploded")
+	}
+	return catalog.Cover{}, catalog.ErrNotFound
+}
+
+// TestAPICover: covers are for people in the party, and only a real image may
+// be kept by the browser.
+func TestAPICover(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	guest, host := h.guest("Ada"), h.host()
+
+	// The fake catalogue has no covers at all.
+	if res, _ := h.get(guest, catalog.CoverPath+"good"); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("catalogue without covers: %d", res.StatusCode)
+	}
+	h.ws.SetCatalog(coverCatalog{catalog.NewFake()})
+	if res, _ := h.get(h.client(), catalog.CoverPath+"good"); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stranger: %d", res.StatusCode)
+	}
+	for _, c := range []*http.Client{guest, host} {
+		res, body := h.get(c, catalog.CoverPath+"good")
+		if res.StatusCode != http.StatusOK || body != "jpeg" || res.Header.Get("Content-Type") != "image/jpeg" ||
+			res.Header.Get("Cache-Control") != "private, max-age=86400" {
+			t.Fatalf("cover: %d %q %v", res.StatusCode, body, res.Header)
+		}
+	}
+	for id, want := range map[string]int{"other": http.StatusNotFound, "broken": http.StatusBadGateway} {
+		res, _ := h.get(guest, catalog.CoverPath+id)
+		if res.StatusCode != want || res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: %d, cache %q", id, res.StatusCode, res.Header.Get("Cache-Control"))
+		}
+	}
 }
 
 // TestAPISearchPaging walks the cumulative More cursor to its end: a full page

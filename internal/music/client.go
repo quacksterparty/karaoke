@@ -12,7 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +28,7 @@ type Client struct {
 	token      string
 	queueID    string
 	playerID   string
-	tidalID    string
+	sources    []string // what search asks: the library and every music provider
 	playerName string
 	hc         *http.Client
 
@@ -71,13 +72,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if err := c.call(ctx, "providers", nil, &provs); err != nil {
 		return nil, err
 	}
-	for _, p := range provs {
-		if strings.EqualFold(p.Domain, "tidal") && p.Available {
-			c.tidalID = p.InstanceID
-		}
-	}
-	if c.tidalID == "" {
-		return nil, errors.New("no available TIDAL provider on this Music Assistant server")
+	if c.sources = musicSources(provs); c.sources == nil {
+		return nil, errors.New("no available music provider on this Music Assistant server")
 	}
 	if c.playerID == "" {
 		return c, nil
@@ -123,31 +119,57 @@ func (c *Client) bindPlayer(ctx context.Context) error {
 
 func (c *Client) PlayerName() string { return c.playerName }
 
-// Search returns TIDAL tracks only, keyed by the provider URI MA handed back.
+// musicSources names what search should ask, or nil when nothing can play. It
+// uses domains, not instance ids, so two accounts on one streaming service do
+// not return every song twice. An unavailable provider stays listed: MA skips
+// it, and it is searched again once it recovers. MA's own builtin provider is
+// always there, so it says nothing about whether there is music; tracks added
+// to it are found through the library.
+func musicSources(provs []provider) []string {
+	sources, available := []string{"library"}, false
+	for _, p := range provs {
+		if p.Type != "music" || p.Domain == "builtin" {
+			continue
+		}
+		available = available || p.Available
+		if !slices.Contains(sources, p.Domain) {
+			sources = append(sources, p.Domain)
+		}
+	}
+	if !available {
+		return nil
+	}
+	return sources
+}
+
+// Search returns tracks from every music source, keyed by the URI MA handed
+// back. The sources are named because MA otherwise skips a provider when the
+// library already has a close match, which would hide karaoke versions.
 func (c *Client) Search(ctx context.Context, query string, limit int) ([]catalog.Track, error) {
 	var res searchResults
 	err := c.call(ctx, "music/search", map[string]any{
 		"search_query": query,
 		"media_types":  []string{"track"},
 		"limit":        limit,
-		"providers":    []string{c.tidalID},
+		"providers":    c.sources,
 	}, &res)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]catalog.Track, 0, len(res.Tracks))
 	for _, t := range res.Tracks {
-		if !strings.HasPrefix(t.URI, c.tidalID+"://track/") {
-			continue // library:// and other providers are not playable choices here
+		source, id, ok := strings.Cut(t.URI, "://track/")
+		if !ok || source == "" || id == "" {
+			continue
 		}
 		out = append(out, catalog.Track{
-			Provider:   c.tidalID,
+			Provider:   source,
 			ID:         t.URI,
 			Title:      t.Name,
 			Artist:     artistNames(t.Artists),
 			Album:      t.Album.Name,
-			DurationMs: int64(t.Duration) * 1000,
-			CoverURL:   coverURL(t.Metadata.Images),
+			DurationMs: int64(t.Duration * 1000),
+			CoverURL:   coverURL(t.Metadata.Images, []image{t.Album.Image}, t.Album.Metadata.Images),
 		})
 	}
 	c.remember(out)
@@ -284,9 +306,9 @@ type player struct {
 }
 
 type provider struct {
-	InstanceID string `json:"instance_id"`
-	Domain     string `json:"domain"`
-	Available  bool   `json:"available"`
+	Type      string `json:"type"`
+	Domain    string `json:"domain"`
+	Available bool   `json:"available"`
 }
 
 type artist struct {
@@ -294,9 +316,7 @@ type artist struct {
 }
 
 type image struct {
-	Type               string `json:"type"`
-	Path               string `json:"path"`
-	RemotelyAccessible bool   `json:"remotely_accessible"`
+	ProxyID string `json:"proxy_id"`
 }
 
 type track struct {
@@ -304,10 +324,14 @@ type track struct {
 	Provider string   `json:"provider"`
 	Name     string   `json:"name"`
 	URI      string   `json:"uri"`
-	Duration int      `json:"duration"`
+	Duration float64  `json:"duration"`
 	Artists  []artist `json:"artists"`
 	Album    struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Image    image  `json:"image"`
+		Metadata struct {
+			Images []image `json:"images"`
+		} `json:"metadata"`
 	} `json:"album"`
 	Metadata struct {
 		Images []image `json:"images"`
@@ -371,18 +395,57 @@ func artistNames(as []artist) string {
 	return strings.Join(names, ", ")
 }
 
-// coverURL accepts only public HTTPS artwork from TIDAL's own image host, so
-// guest browsers never fetch a MA proxy URL that carries our credentials.
-func coverURL(images []image) string {
-	for _, img := range images {
-		u, err := url.Parse(img.Path)
-		if err != nil || u.Scheme != "https" {
-			continue
-		}
-		host := strings.ToLower(u.Hostname())
-		if host == "tidal.com" || strings.HasSuffix(host, ".tidal.com") {
-			return u.String()
+// proxyID is MA's opaque image id. MA only serves images it registered itself,
+// so an id cannot point the server at an arbitrary address.
+var proxyID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// coverURL is our own address for the first image MA can serve, so browsers
+// never talk to MA. Local files often carry artwork on the album only.
+func coverURL(groups ...[]image) string {
+	for _, images := range groups {
+		for _, img := range images {
+			if proxyID.MatchString(img.ProxyID) {
+				return catalog.CoverPath + img.ProxyID
+			}
 		}
 	}
 	return ""
+}
+
+const maxCoverBytes = 5 << 20
+
+// Cover fetches one image from MA's image proxy, which needs no token. The id
+// survives restarts and output switches, so nothing is kept here.
+func (c *Client) Cover(ctx context.Context, id string) (catalog.Cover, error) {
+	if !proxyID.MatchString(id) {
+		return catalog.Cover{}, catalog.ErrNotFound
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/imageproxy/"+id+"?size=512&fmt=jpeg", nil)
+	if err != nil {
+		return catalog.Cover{}, err
+	}
+	res, err := c.hc.Do(req)
+	if err != nil {
+		return catalog.Cover{}, fmt.Errorf("MA cover: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return catalog.Cover{}, catalog.ErrNotFound
+	}
+	if res.StatusCode != http.StatusOK {
+		return catalog.Cover{}, fmt.Errorf("MA cover: %s", res.Status)
+	}
+	// Bitmaps only: an SVG served from our origin could carry script.
+	kind, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
+	if kind != "image/jpeg" && kind != "image/png" {
+		return catalog.Cover{}, fmt.Errorf("MA cover: unexpected type %q", kind)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxCoverBytes+1))
+	if err != nil {
+		return catalog.Cover{}, fmt.Errorf("MA cover: %w", err)
+	}
+	if len(data) > maxCoverBytes {
+		return catalog.Cover{}, errors.New("MA cover: too large")
+	}
+	return catalog.Cover{ContentType: kind, Data: data}, nil
 }

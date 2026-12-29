@@ -47,6 +47,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+apiPrefix+"/lyrics/line", s.apiLyricsLine)
 	mux.HandleFunc("GET "+apiPrefix+"/stage/state", s.apiStageState)
 	mux.HandleFunc("POST "+apiPrefix+"/stage/qr", s.apiStageQR)
+	mux.HandleFunc("GET "+catalog.CoverPath+"{id}", s.apiCover)
 	mux.HandleFunc("GET "+apiPrefix+"/events", s.events)
 	mux.HandleFunc(apiPrefix+"/", apiNotFound)
 }
@@ -126,6 +127,34 @@ func searchResult(t catalog.Track) api.SearchResult {
 		DurationMs: t.DurationMs,
 		CoverURL:   t.CoverURL,
 	}
+}
+
+// apiCover passes one cover through, for guests of this party and the host.
+func (s *Server) apiCover(w http.ResponseWriter, r *http.Request) {
+	if _, _, guest := s.guestSession(r); !guest && !s.hostSession(r) {
+		writeAPIError(w, http.StatusUnauthorized, "unauthenticated", "Open your party invite link to join the queue.")
+		return
+	}
+	src, ok := s.catalog().(catalog.CoverSource)
+	if !ok {
+		writeAPIError(w, http.StatusNotFound, "not_found", "No such cover.")
+		return
+	}
+	cover, err := src.Cover(r.Context(), r.PathValue("id"))
+	if errors.Is(err, catalog.ErrNotFound) {
+		writeAPIError(w, http.StatusNotFound, "not_found", "No such cover.")
+		return
+	}
+	if err != nil {
+		if r.Context().Err() == nil {
+			slog.Warn("cover failed", "err", err)
+		}
+		writeAPIError(w, http.StatusBadGateway, "cover_unavailable", "That cover is unavailable right now.")
+		return
+	}
+	w.Header().Set("Content-Type", cover.ContentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	_, _ = w.Write(cover.Data)
 }
 
 func (s *Server) apiAddRequest(w http.ResponseWriter, r *http.Request) {

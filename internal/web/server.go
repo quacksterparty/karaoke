@@ -149,17 +149,17 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		// would break the origin check below.
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// Everything is same-origin except the TIDAL cover art and the inline
-		// QR data URL. No page uses inline styles today, but the stage sets
+		// Everything is same-origin, covers included, except the inline QR
+		// data URL. No page uses inline styles today, but the stage sets
 		// element.style from script, so styles stay permissive.
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
-				"img-src 'self' data: https://tidal.com https://*.tidal.com; "+
+				"img-src 'self' data:; "+
 				"connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		if strings.HasPrefix(s.origin, "https://") {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		// Only an existing hashed asset may override the default no-store.
+		// Only an existing hashed asset or a cover may override the default no-store.
 		if !strings.HasPrefix(r.URL.Path, "/static/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}

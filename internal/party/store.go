@@ -131,7 +131,7 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrateColumns adds columns to databases created before lyrics existed.
+// migrateColumns updates databases created before lyrics and local covers existed.
 // SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate column is success.
 func migrateColumns(db *sql.DB) error {
 	for _, stmt := range []string{
@@ -146,7 +146,9 @@ func migrateColumns(db *sql.DB) error {
 			return err
 		}
 	}
-	return nil
+	// Covers used to be direct links to TIDAL, which the page policy now blocks.
+	_, err := db.Exec(`UPDATE entry SET cover_url = '' WHERE cover_url LIKE 'https://%'`)
+	return err
 }
 
 func newToken() (string, error) {

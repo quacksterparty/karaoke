@@ -13,8 +13,7 @@
 
 Karaoke for your living room. Guests scan a QR code, queue songs from their
 phones, and sing along to synced lyrics on the big screen. The music plays
-through your own [Music Assistant](https://www.music-assistant.io/) server and
-TIDAL account.
+through your own [Music Assistant](https://www.music-assistant.io/) server.
 
 - **No app or account for guests.** They scan, pick a name and search.
 - **A fair queue.** Each guest can have three songs waiting and gets one boost
@@ -32,12 +31,12 @@ TIDAL account.
 
 - A computer that stays on during the party, with [Nix](https://nixos.org/download/)
   and [flakes](https://wiki.nixos.org/wiki/Flakes) enabled
-- A Music Assistant server with the TIDAL provider set up and working
+- A Music Assistant server with at least one music source set up and working
 - A Music Assistant player for the room. Grouped players aren't supported.
 - A screen with a browser for the lyrics
 - Phones that can reach that computer, usually over the same Wi-Fi
 
-TIDAL is currently the only supported music source.
+Any music source in Music Assistant should work, but only TIDAL has been tested.
 
 ## Try it without music
 
@@ -145,8 +144,8 @@ player is used.
 
 ## If something goes wrong
 
-**It won't start and mentions TIDAL.** Check in Music Assistant that the TIDAL
-provider is connected and available.
+**It won't start and mentions a music provider.** Check in Music Assistant that at
+least one music source is connected and available.
 
 **It won't start and mentions `PUBLIC_URL`.** Use HTTPS, or see the plain HTTP
 option above.

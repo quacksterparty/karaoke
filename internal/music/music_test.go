@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,32 +37,47 @@ type fakeMA struct {
 	queueID string
 
 	queueMismatch bool
-	tidalID       string
+	providers     []provider
+	searched      []any
+	cover         http.HandlerFunc
 	reported      []string
 }
+
+var coverA, coverB = strings.Repeat("a", 64), strings.Repeat("b", 64)
 
 func newFakeMA() *fakeMA {
 	return &fakeMA{
 		state:   "idle",
 		player:  player{PlayerID: "p1", DisplayName: "Web (Firefox on Linux)", Available: true},
 		queueID: "p1",
-		tidalID: "tidal--x",
-		failOn:  map[string]bool{},
+		providers: []provider{
+			{Type: "music", Domain: "tidal", Available: true},
+			{Type: "music", Domain: "tidal", Available: true}, // a second account
+			{Type: "music", Domain: "filesystem_local"},
+			{Type: "music", Domain: "builtin", Available: true},
+			{Type: "player", Domain: "sonos", Available: true},
+		},
+		failOn: map[string]bool{},
 		search: []track{
 			{ItemID: "1", Provider: "tidal--x", Name: "Song 2", URI: "tidal--x://track/1", Duration: 122,
 				Artists: []artist{{Name: "Blur"}},
 				Metadata: struct {
 					Images []image `json:"images"`
 				}{Images: []image{
-					{Type: "thumb", Path: "https://music.example/imageproxy?path=x", RemotelyAccessible: true},
-					{Type: "thumb", Path: "https://resources.tidal.com/images/abc/750x750.jpg", RemotelyAccessible: true},
+					{ProxyID: ""}, // MA may leave the id out
+					{ProxyID: coverA},
 				}}},
-			{ItemID: "2", Provider: "library", Name: "Not Tidal", URI: "library://track/2", Duration: 100},
+			{ItemID: "2", Provider: "library", Name: "Local Song", URI: "library://track/2", Duration: 100.5},
+			{ItemID: "3", Provider: "tidal--x", Name: "An Album", URI: "tidal--x://album/3"},
 		},
 	}
 }
 
 func (f *fakeMA) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/imageproxy/") {
+		f.cover(w, r)
+		return
+	}
 	var req struct {
 		Command string         `json:"command"`
 		Args    map[string]any `json:"args"`
@@ -90,7 +106,7 @@ func (f *fakeMA) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		write(append([]player{p}, f.extra...))
 	case "providers":
-		write([]provider{{InstanceID: f.tidalID, Domain: "tidal", Available: true}})
+		write(f.providers)
 	case "player_queues/get":
 		queueID := f.queueID
 		if requested, ok := req.Args["queue_id"].(string); ok && f.knownPlayer(requested) {
@@ -129,6 +145,7 @@ func (f *fakeMA) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		write(nil)
 	case "music/search":
 		f.reported = append(f.reported, req.Args["search_query"].(string))
+		f.searched, _ = req.Args["providers"].([]any)
 		write(searchResults{Tracks: f.search})
 	default:
 		write(nil)
@@ -212,33 +229,102 @@ func TestOpenValidatesFixedTarget(t *testing.T) {
 	}
 }
 
-func TestSearchMapsTrustedTracksOnly(t *testing.T) {
+func TestOpenNeedsAMusicProvider(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		providers []provider
+		ok        bool
+	}{
+		"any service":  {[]provider{{Type: "music", Domain: "spotify", Available: true}}, true},
+		"unavailable":  {[]provider{{Type: "music", Domain: "spotify"}}, false},
+		"builtin only": {[]provider{{Type: "music", Domain: "builtin", Available: true}}, false},
+		"not music":    {[]provider{{Type: "player", Domain: "sonos", Available: true}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeMA()
+			f.providers = tc.providers
+			srv := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+			defer srv.Close()
+			if _, err := Open(t.Context(), Config{URL: srv.URL, Token: "tok", PlayerID: "p1"}); (err == nil) != tc.ok {
+				t.Fatalf("Open error = %v, want ok = %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestSearchMapsTracksFromEverySource(t *testing.T) {
 	t.Parallel()
 	f := newFakeMA()
+	f.search[1].Album.Image.ProxyID = coverB // local artwork sits on the album
 	c := open(t, f)
 	tracks, err := c.Search(t.Context(), "song 2", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tracks) != 1 {
-		t.Fatalf("got %d tracks, want only the TIDAL one", len(tracks))
+	if want := []any{"library", "tidal", "filesystem_local"}; !slices.Equal(f.searched, want) {
+		t.Fatalf("searched %v, want %v", f.searched, want)
 	}
-	got := tracks[0]
-	if got.Provider != "tidal--x" || got.ID != "tidal--x://track/1" {
-		t.Fatalf("ids = %q %q", got.Provider, got.ID)
+	want := []catalog.Track{
+		{Provider: "tidal--x", ID: "tidal--x://track/1", Title: "Song 2", Artist: "Blur",
+			DurationMs: 122_000, CoverURL: catalog.CoverPath + coverA},
+		{Provider: "library", ID: "library://track/2", Title: "Local Song",
+			DurationMs: 100_500, CoverURL: catalog.CoverPath + coverB},
 	}
-	if got.Title != "Song 2" || got.Artist != "Blur" || got.DurationMs != 122_000 {
-		t.Fatalf("metadata = %+v", got)
-	}
-	if got.CoverURL != "https://resources.tidal.com/images/abc/750x750.jpg" {
-		t.Fatalf("cover must come from the approved TIDAL host, got %q", got.CoverURL)
+	if !slices.Equal(tracks, want) {
+		t.Fatalf("tracks = %+v, want %+v", tracks, want)
 	}
 
-	if _, err := c.Lookup(t.Context(), got.ID); err != nil {
-		t.Fatalf("search result should be enqueueable: %v", err)
+	for _, tr := range tracks {
+		if _, err := c.Lookup(t.Context(), tr.ID); err != nil {
+			t.Fatalf("search result should be enqueueable: %v", err)
+		}
 	}
 	if _, err := c.Lookup(t.Context(), "tidal--x://track/999"); !errors.Is(err, catalog.ErrNotFound) {
 		t.Fatalf("unsearched id must not resolve, got %v", err)
+	}
+}
+
+func TestCoverPassesOnlyImagesThrough(t *testing.T) {
+	t.Parallel()
+	f := newFakeMA()
+	kind, size, status := "image/jpeg", 3, http.StatusOK
+	requests := 0
+	f.cover = func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/imageproxy/"+coverA || r.Header.Get("Authorization") != "" {
+			t.Errorf("cover request = %s, authorization sent = %v", r.URL.Path, r.Header.Get("Authorization") != "")
+		}
+		w.Header().Set("Content-Type", kind)
+		w.WriteHeader(status)
+		_, _ = w.Write(make([]byte, size))
+	}
+	c := open(t, f)
+
+	got, err := c.Cover(t.Context(), coverA)
+	if err != nil || got.ContentType != "image/jpeg" || len(got.Data) != 3 {
+		t.Fatalf("cover = %q, %d bytes, %v", got.ContentType, len(got.Data), err)
+	}
+	status = http.StatusNotFound
+	if _, err := c.Cover(t.Context(), coverA); !errors.Is(err, catalog.ErrNotFound) {
+		t.Fatalf("missing cover: %v", err)
+	}
+	status, kind = http.StatusOK, "image/svg+xml"
+	if _, err := c.Cover(t.Context(), coverA); err == nil {
+		t.Fatal("an SVG must not be served from our origin")
+	}
+	kind, size = "image/png", maxCoverBytes+1
+	if _, err := c.Cover(t.Context(), coverA); err == nil {
+		t.Fatal("an oversized cover must be refused, not cut off")
+	}
+
+	before := requests
+	for _, id := range []string{"", "../api", "https://example.com/x.jpg", coverA + "/x", strings.ToUpper(coverA)} {
+		if _, err := c.Cover(t.Context(), id); !errors.Is(err, catalog.ErrNotFound) {
+			t.Fatalf("id %q: %v", id, err)
+		}
+	}
+	if requests != before {
+		t.Fatal("a malformed id reached Music Assistant")
 	}
 }
 

@@ -1,5 +1,5 @@
 // Package catalog is the search catalogue Quackster queues from: Music
-// Assistant/TIDAL in production, a deterministic fake in development and tests.
+// Assistant in production, a deterministic fake in development and tests.
 package catalog
 
 import (
@@ -20,6 +20,20 @@ type Track struct {
 type Catalog interface {
 	Search(ctx context.Context, query string, limit int) ([]Track, error)
 	Lookup(ctx context.Context, id string) (Track, error)
+}
+
+// CoverPath prefixes a cover id in Track.CoverURL. The web server answers it by
+// asking the catalogue, so browsers load every cover from our own origin.
+const CoverPath = "/api/v1/covers/"
+
+type Cover struct {
+	ContentType string
+	Data        []byte
+}
+
+// CoverSource is a catalogue that has cover art. The fake has none.
+type CoverSource interface {
+	Cover(ctx context.Context, id string) (Cover, error)
 }
 
 // Fake is the deterministic offline catalog used until the playback spike picks
