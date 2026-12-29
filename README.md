@@ -3,6 +3,14 @@
   Quackster Karaoke
 </h1>
 
+<p align="center">
+  <img alt="Status: early" src="https://shieldcn.dev/badge/status-early-orange.svg?logo=lu:FlaskConical&amp;size=sm" />
+  <img alt="License: EUPL-1.2" src="https://shieldcn.dev/badge/license-EUPL--1.2-blue.svg?logo=lu:Scale&amp;size=sm" />
+  <img alt="Backend: Go" src="https://shieldcn.dev/badge/backend-Go-00ADD8.svg?logo=go&amp;size=sm" />
+  <img alt="Frontend: Svelte 5" src="https://shieldcn.dev/badge/frontend-Svelte%205-FF3E00.svg?logo=svelte&amp;size=sm" />
+  <img alt="Plays through Music Assistant" src="https://shieldcn.dev/badge/plays%20through-Music%20Assistant-18BCF2.svg?logo=lu:Music&amp;size=sm" />
+</p>
+
 Karaoke for your living room. Guests scan a QR code, queue songs from their
 phones, and sing along to synced lyrics on the big screen. The music plays
 through your own [Music Assistant](https://www.music-assistant.io/) server and
