@@ -26,7 +26,7 @@ test("host and guest keep queue cues, toasts, and independently scrolling lyrics
     const invite = await host.getByRole("link", { name: /\/join\// }).getAttribute("href");
     if (!invite) throw new Error("The new party did not expose a guest invite.");
     await guest.goto(invite);
-    await guest.getByLabel("Your name").fill("Browser test singer");
+    await guest.getByLabel("Your name").fill("Browser test singer with a name");
     await guest.getByRole("button", { name: "Join the queue" }).click();
     await expect(guest).toHaveURL(/\/room$/);
 
@@ -52,6 +52,10 @@ test("host and guest keep queue cues, toasts, and independently scrolling lyrics
     for (const page of [guest, host]) {
       await expect(queueRow(page, "Bohemian Rhapsody").getByText("boosted")).toHaveCSS("color", accent);
     }
+
+    // A long singer name must not squeeze the title out of a phone-sized row.
+    const title = queueRow(host, "Bohemian Rhapsody").getByText("Bohemian Rhapsody", { exact: true });
+    expect((await title.boundingBox())?.width).toBeGreaterThan(120);
 
     // Give the playing song enough deterministic lines to overflow a phone screen.
     const stateResponse = await host.request.get("/api/v1/host/state");

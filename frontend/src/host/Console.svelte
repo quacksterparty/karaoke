@@ -181,7 +181,9 @@
     {:else if choicesBusy && choices === null}
       <p class="hint" aria-live="polite">Loading players…</p>
     {:else if choices !== null && choices.outputs.length > 0}
-      <p class="muted small">Moving to another player restarts the current song there.</p>
+      {#if now}
+        <p class="muted small">Moving to another player restarts the current song there.</p>
+      {/if}
       <ul class="outputs">
         {#each choices.outputs as choice (choice.id)}
           <li>

@@ -112,6 +112,18 @@ function ring(from: number, to: number, t: number): Ring {
   return { from, to, progress, remaining: Math.max(0, Math.ceil(to - t)) };
 }
 
+// textWidth is the longest line in letters; Chinese, Japanese and Korean ones
+// are about twice as wide.
+export function textWidth(lines: { text: string }[]): number {
+  let widest = 1;
+  for (const { text } of lines) {
+    let width = 0;
+    for (const letter of text) width += (letter.codePointAt(0) ?? 0) >= 0x2e80 ? 2 : 1;
+    widest = Math.max(widest, width);
+  }
+  return widest;
+}
+
 // wordUnits merges timed pieces that belong to one written word: some sources
 // split "flood" into syllables, and one span per syllable breaks shaping (the
 // fl ligature and kerning). A unit starts where whitespace separates it.

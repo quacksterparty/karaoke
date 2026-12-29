@@ -9,6 +9,7 @@ import {
   followPosition,
   gapRing,
   manualSlice,
+  textWidth,
   wordStates,
   wordUnits,
 } from "./lyrics";
@@ -126,5 +127,14 @@ describe("lyrics timing", () => {
     expect(manualSlice(["a", "b"], 0)).toEqual({ previous: -1, active: 0, next: 1 });
     expect(manualSlice(["a", "b"], 99)).toEqual({ previous: 0, active: 1, next: -1 });
     expect(manualSlice([], 0)).toEqual({ previous: -1, active: -1, next: -1 });
+  });
+});
+
+describe("textWidth", () => {
+  it("takes the longest line of a block and counts wide letters twice", () => {
+    expect(textWidth([{ text: "lead" }, { text: "(backing)" }])).toBe(9);
+    expect(textWidth([{ text: "don’t stop" }])).toBe(10);
+    expect(textWidth([{ text: "残酷な天使" }])).toBe(10);
+    expect(textWidth([])).toBe(1);
   });
 });

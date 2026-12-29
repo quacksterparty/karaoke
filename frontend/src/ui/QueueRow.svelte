@@ -13,16 +13,18 @@
 </script>
 
 <li class={["entry", row.state === "current" && "current", spotlight && "spotlight"]} data-entry-id={row.entry_id}>
-  <span class="who">{row.guest}</span>
   {#if row.cover_url}
     <img src={row.cover_url} alt="" width="40" height="40" loading="lazy" />
   {/if}
   <div class="song">
     <strong>{row.title}</strong>
-    <span>{row.artist}</span>
+    <span class="artist">{row.artist}</span>
+    <div class="about">
+      <span class="who">{row.guest}</span>
+      <QueueLyricBadge {row} {openPaste} />
+      {#if row.boosted}<span class="boost">boosted</span>{/if}
+    </div>
   </div>
-  <QueueLyricBadge {row} {openPaste} />
-  {#if row.boosted}<span class="boost">boosted</span>{/if}
   {@render children?.()}
 </li>
 
@@ -46,8 +48,16 @@
   @keyframes pulse {
     50% { outline-color: transparent; }
   }
+  /* On its own line: beside the title, a long name leaves a phone no room. */
+  .about {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    margin-top: 0.3rem;
+  }
   .who {
-    max-width: 6rem;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -64,7 +74,14 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .song span {
+  .song strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .artist {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;

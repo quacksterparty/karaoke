@@ -149,7 +149,6 @@
 
 <svelte:head>
   <title>Quackster Karaoke</title>
-  <link rel="icon" href="/static/duck.svg" />
 </svelte:head>
 
 <svelte:window onfocus={() => poller?.wake()} />
@@ -171,7 +170,7 @@
           <div class="idle">
             <h1 class="brand">
               <img class="brand-duck" src="/static/duck.svg" alt="" />
-              Quackster <span class="brand-suffix">Karaoke</span>
+              <span>Quackster <span class="brand-suffix">Karaoke</span></span>
             </h1>
             {#if idle?.qr}
               <img class="qr" src={idle.qr} alt="Invite QR code" />
@@ -179,14 +178,12 @@
             {#if idle?.join_url}
               <p class="invite">{idle.join_url}</p>
             {/if}
-            <p class="eyebrow">Scan to add a song</p>
+            <p class="call">{idle?.qr ? "Scan to add a song" : "Waiting for the host to start a party"}</p>
             {#if snapshot.output}
               <p class="muted small">{snapshot.output}</p>
             {/if}
-            <div class="idle-queue">
-              {#if previewQueue.length === 0}
-                <p class="muted">The queue is empty.</p>
-              {:else}
+            {#if previewQueue.length > 0}
+              <div class="idle-queue">
                 <ol class="queue">
                   {#each previewQueue as item (item.position)}
                     <li class="entry">
@@ -196,8 +193,8 @@
                     </li>
                   {/each}
                 </ol>
-              {/if}
-            </div>
+              </div>
+            {/if}
           </div>
         {:else}
           <p class="muted">Loading the stage…</p>
@@ -340,7 +337,7 @@
 
   .next-text {
     color: var(--muted);
-    font-size: clamp(0.8rem, 1.1vw, 1rem);
+    font-size: clamp(0.8rem, 1.1vw, 1.5rem);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -348,7 +345,8 @@
 
   .stage-footer {
     position: relative;
-    width: min(72rem, 100%);
+    box-sizing: border-box;
+    width: min(72rem + 8vw, 100%);
     margin: 0 auto;
     padding: 1rem 4vw 2vh;
     display: grid;
@@ -380,13 +378,13 @@
   .meta-title {
     margin: 0;
     font-weight: 800;
-    font-size: clamp(1rem, 1.6vw, 1.4rem);
+    font-size: clamp(1rem, 1.6vw, 2.2rem);
   }
 
   .meta-sub {
     margin: 0;
     color: var(--muted);
-    font-size: clamp(0.8rem, 1.1vw, 1rem);
+    font-size: clamp(0.8rem, 1.1vw, 1.5rem);
   }
 
   .progress {
@@ -461,15 +459,10 @@
     overflow: hidden;
   }
 
-  .eyebrow {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    margin: 0 0 0.5rem;
-    text-transform: uppercase;
-    letter-spacing: 0.12em;
-    font-size: 0.72rem;
-    color: var(--muted);
+  .call {
+    margin: 0;
+    font-weight: 700;
+    font-size: clamp(1.1rem, 1.8vw, 2.2rem);
   }
 
   .pill {

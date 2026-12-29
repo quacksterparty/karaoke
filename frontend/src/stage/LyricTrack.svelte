@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Frame } from "./frame";
-  import { wordUnits } from "./lyrics";
+  import { textWidth, wordUnits } from "./lyrics";
   import { centerTrack } from "./paint";
   import type { TrackLayout } from "./track";
 
@@ -61,6 +61,7 @@
               placeholder: slot.kind === "placeholder",
             },
           ]}
+          style:--chars={slot.kind === "block" ? textWidth(slot.lines) : undefined}
         >
           {#if slot.kind === "block"}
             {#each slot.lines as line, row (line)}
@@ -126,15 +127,19 @@
     text-align: center;
     color: var(--muted);
     font-weight: 650;
-    font-size: clamp(1rem, 1.9vw, 1.8rem);
+    /* The widest size that still fits this line on the screen: 0.6em is a
+       generous average letter, and the stage pads 4vw on each side. */
+    --fit: calc(92vw / (var(--chars, 1) * 0.6));
+    font-size: min(clamp(1rem, 1.9vw, 1.8rem), var(--fit));
     /* A length, not a ratio: the active line then grows without pushing the other
        lines around, so the aim it slides to has stopped moving. */
     line-height: calc(clamp(1rem, 1.9vw, 1.8rem) * 1.22);
     /* One row, always. A line that wrapped would re-wrap when it grows, so the
-       track gives it width instead; anything past the screen is clipped at the
-       viewport edge rather than pushed onto a second row. */
+       track gives it width instead, and a line too long even for that gets a
+       smaller size rather than losing its ends at the screen edge. */
     white-space: nowrap;
-    opacity: 0.55;
+    /* Singers read ahead, so the next lines must be legible across a room. */
+    opacity: 0.85;
     /* Slow fade out of the accent; the active rule fades in quickly. */
     transition:
       color 1400ms ease,
@@ -145,7 +150,7 @@
   .lyric-block.active {
     color: var(--accent);
     font-weight: 800;
-    --active-font-size: clamp(1.6rem, 3.6vw, 3.2rem);
+    --active-font-size: min(clamp(1.6rem, 3.6vw, 3.2rem), var(--fit));
     font-size: var(--active-font-size);
     opacity: 1;
     /* Use the final font size for spacing so the slide can measure its target

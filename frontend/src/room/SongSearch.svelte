@@ -145,7 +145,7 @@
                 {/if}
                 <div class="grow">
                   <strong>{track.title}</strong>
-                  <span class="muted">{track.artist} · {track.album}</span>
+                  <span class="muted">{[track.artist, track.album].filter(Boolean).join(" · ")}</span>
                 </div>
                 <Button
                   small
