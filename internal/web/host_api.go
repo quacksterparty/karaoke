@@ -189,7 +189,7 @@ func (s *Server) apiHostOutput(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "Send a JSON body with output_id.")
 		return
 	}
-	if _, err := s.chooseOutput(r.Context(), req.OutputID); err != nil {
+	if _, err := s.chooseOutput(context.WithoutCancel(r.Context()), req.OutputID); err != nil {
 		if errors.Is(err, errOutputUnavailable) {
 			writeAPIError(w, http.StatusBadRequest, "outputs_unavailable", "Output cannot be changed here.")
 			return
@@ -271,7 +271,9 @@ func (s *Server) apiHostAction(w http.ResponseWriter, r *http.Request, fn func(c
 		writeAPIError(w, http.StatusInternalServerError, "internal", "Could not read the party.")
 		return
 	}
-	if err := fn(r.Context(), p); err != nil {
+	// The action outlives the request: a phone that locks while a song starts
+	// must not leave it playing with nobody waiting for its end.
+	if err := fn(context.WithoutCancel(r.Context()), p); err != nil {
 		writeHostActionError(w, p, err)
 		return
 	}

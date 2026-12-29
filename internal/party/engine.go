@@ -10,15 +10,70 @@ import (
 
 var ErrNoAttempt = errors.New("no playback attempt")
 
+// errInterrupted ends a start that a newer command replaced.
+var errInterrupted = errors.New("start interrupted by a newer command")
+
 // Engine owns playback transitions: one attempt at a time, identified by the
 // party's active play ID.
 type Engine struct {
 	store *Store
 
-	mu      sync.Mutex
-	target  Target
-	swapped chan struct{}
-	wake    chan struct{}
+	// op is held for a whole transition. A start can take many seconds, and two
+	// at once would leave the player on one song and the party on another.
+	op sync.Mutex
+
+	mu          sync.Mutex
+	target      Target
+	starting    playKey
+	cancelStart context.CancelCauseFunc
+	interrupted playKey
+	swapped     chan struct{}
+	wake        chan struct{}
+}
+
+type playKey struct{ party, play int64 }
+
+// interrupt makes a command that replaces the current song take effect now
+// instead of after its start. It names the attempt, so it cannot cancel a later
+// one, and it also covers an attempt that is committed but not yet starting.
+func (e *Engine) interrupt(p *Party) {
+	key := playKey{p.ID, p.ActivePlay}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.interrupted = key
+	if e.cancelStart != nil && e.starting == key {
+		e.cancelStart(errInterrupted)
+	}
+}
+
+// start runs Target.Play so that interrupt can end it.
+func (e *Engine) start(ctx context.Context, a Attempt) error {
+	key := playKey{a.PartyID, a.PlayID}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	e.mu.Lock()
+	target := e.target
+	e.starting, e.cancelStart = key, cancel
+	if e.interrupted == key {
+		cancel(errInterrupted)
+	}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.cancelStart = nil
+		e.mu.Unlock()
+	}()
+
+	if errors.Is(context.Cause(ctx), errInterrupted) {
+		return errInterrupted
+	}
+	if err := target.Play(ctx, a); err != nil {
+		if errors.Is(context.Cause(ctx), errInterrupted) {
+			return errInterrupted
+		}
+		return err
+	}
+	return nil
 }
 
 func NewEngine(store *Store, target Target) *Engine {
@@ -65,6 +120,11 @@ func (e *Engine) SetTarget(t Target) {
 // stops and a running song restarts from the top on the new one; a paused
 // party stays paused and keeps its current request for the host to start.
 func (e *Engine) SwitchOutput(ctx context.Context, t Target) error {
+	if p, err := e.store.Party(ctx); err == nil {
+		e.interrupt(p)
+	}
+	e.op.Lock()
+	defer e.op.Unlock()
 	p, err := e.store.Party(ctx)
 	if errors.Is(err, ErrNoParty) {
 		p = nil
@@ -129,16 +189,20 @@ func (e *Engine) Wake() {
 // request of the night should not wait for the host. A parked attempt is left
 // alone, so a pause the host asked for is never overridden.
 func (e *Engine) autostart(ctx context.Context) {
+	e.op.Lock()
+	defer e.op.Unlock()
 	p, err := e.store.Party(ctx)
 	if err != nil || p == nil || p.CurrentEntry.Valid {
 		return
 	}
-	if err := e.Resume(ctx, p.ID); err != nil {
+	if err := e.resume(ctx, p.ID); err != nil {
 		slog.Error("engine: autostart failed", "party_id", p.ID, "err", err)
 	}
 }
 
 func (e *Engine) ended(ctx context.Context, ev Event) {
+	e.op.Lock()
+	defer e.op.Unlock()
 	p, err := e.store.Party(ctx)
 	if err != nil {
 		slog.Warn("engine: party lookup failed for end event", "play_id", ev.PlayID, "err", err)
@@ -157,6 +221,12 @@ func (e *Engine) ended(ctx context.Context, ev Event) {
 // Resume starts the next waiting song, or replays/resumes the current one.
 // After a restart the old attempt is gone, so the current request restarts.
 func (e *Engine) Resume(ctx context.Context, partyID int64) error {
+	e.op.Lock()
+	defer e.op.Unlock()
+	return e.resume(ctx, partyID)
+}
+
+func (e *Engine) resume(ctx context.Context, partyID int64) error {
 	p, err := e.store.Party(ctx)
 	if err != nil {
 		return err
@@ -191,6 +261,12 @@ func (e *Engine) Pause(ctx context.Context, partyID int64) error {
 	if err != nil {
 		return err
 	}
+	e.interrupt(p)
+	e.op.Lock()
+	defer e.op.Unlock()
+	if p, err = e.store.Party(ctx); err != nil {
+		return err
+	}
 	if !p.CurrentEntry.Valid {
 		return ErrNotRunning
 	}
@@ -217,8 +293,20 @@ func (e *Engine) Skip(ctx context.Context, partyID, expectPlay int64) error {
 	if err != nil {
 		return err
 	}
-	if expectPlay != 0 && p.ActivePlay != expectPlay {
+	if expectPlay == 0 {
+		expectPlay = p.ActivePlay
+	}
+	if p.ActivePlay != expectPlay {
 		return ErrStale
+	}
+	e.interrupt(p)
+	e.op.Lock()
+	defer e.op.Unlock()
+	if p, err = e.store.Party(ctx); err != nil {
+		return err
+	}
+	if p.ActivePlay != expectPlay {
+		return ErrStale // the song ended while this waited
 	}
 	if !p.CurrentEntry.Valid {
 		return ErrNotRunning
@@ -230,6 +318,11 @@ func (e *Engine) Skip(ctx context.Context, partyID, expectPlay int64) error {
 }
 
 func (e *Engine) End(ctx context.Context, partyID int64) error {
+	if p, err := e.store.Party(ctx); err == nil {
+		e.interrupt(p)
+	}
+	e.op.Lock()
+	defer e.op.Unlock()
 	// No output selected is not a failure to stop: clear the party anyway.
 	if err := e.Target().Stop(ctx); err != nil && !errors.Is(err, ErrNoOutput) {
 		// Still clear the party: a check that cannot stop the room must not
@@ -268,7 +361,15 @@ func (e *Engine) attempt(p *Party, entry *Entry) Attempt {
 
 func (e *Engine) play(ctx context.Context, p *Party, entry *Entry) error {
 	a := e.attempt(p, entry)
-	err := e.Target().Play(ctx, a)
+	err := e.start(ctx, a)
+	if errors.Is(err, errInterrupted) {
+		// The command that interrupted decides what happens next; the player
+		// may already have the song, so it is told to drop it.
+		if err := e.Target().Stop(ctx); err != nil && !errors.Is(err, ErrNoOutput) {
+			slog.Warn("engine: could not stop an interrupted start", "party_id", p.ID, "err", err)
+		}
+		return nil
+	}
 	if err != nil {
 		// Keep the request for an explicit Resume retry instead of skipping on.
 		if _, serr := e.store.SetState(ctx, p.ID, StatePaused); serr != nil {

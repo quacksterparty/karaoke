@@ -153,3 +153,27 @@ func TestPlaybackPollDiscardsSampleAfterAttemptChange(t *testing.T) {
 	default:
 	}
 }
+
+// Pages read the cached sample right after a host action, and nothing tells
+// them to look again: it must already say what the action did.
+func TestPauseAndResumeShowAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeMA()
+	tg := newTarget(t, open(t, f))
+	a := party.Attempt{PartyID: 1, PlayID: 1, TrackID: "tidal--x://track/1", Duration: time.Minute}
+	if err := tg.Play(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.Pause(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if snap, ok := tg.PlaybackSnapshot(a); !ok || snap.Playing {
+		t.Fatalf("after pause: %+v, %v", snap, ok)
+	}
+	if err := tg.Resume(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if snap, ok := tg.PlaybackSnapshot(a); !ok || !snap.Playing {
+		t.Fatalf("after resume: %+v, %v", snap, ok)
+	}
+}

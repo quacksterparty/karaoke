@@ -111,7 +111,7 @@ func main() {
 	lyricWorker := lyrics.NewWorker(lyrics.New(filepath.Join(dataDir, "lyrics")), store, 2)
 	defer lyricWorker.Close()
 	srv.SetLyrics(lyricWorker)
-	requeueCurrentLyrics(ctx, store, lyricWorker)
+	requeueLyrics(ctx, store, lyricWorker)
 	go engine.Run(ctx)
 
 	httpSrv := &http.Server{
@@ -190,20 +190,26 @@ func roomTarget(sw *music.Switcher) party.Target {
 	return party.NoTarget{}
 }
 
-// requeueCurrentLyrics retries a lookup that a restart interrupted.
-func requeueCurrentLyrics(ctx context.Context, store *party.Store, worker *lyrics.Worker) {
+// requeueLyrics retries the lookups that a restart interrupted.
+func requeueLyrics(ctx context.Context, store *party.Store, worker *lyrics.Worker) {
 	p, err := store.Party(ctx)
 	if err != nil {
 		return
 	}
-	cur, err := store.CurrentEntry(ctx, p.ID)
-	if err != nil || cur == nil || cur.LyricStatus != lyrics.LookingUp || cur.LyricJSON != "" || cur.LyricText != "" {
+	queue, err := store.Queue(ctx, p.ID)
+	if err != nil {
+		slog.Warn("could not retry interrupted lyric lookups", "err", err)
 		return
 	}
-	worker.Enqueue(lyrics.Job{PartyID: p.ID, EntryID: cur.ID, Track: lyrics.Track{
-		Provider: cur.Provider, ID: cur.TrackID, Title: cur.Title, Artist: cur.Artist,
-		Album: cur.Album, DurationMs: cur.DurationMs,
-	}})
+	for _, e := range queue {
+		if e.LyricStatus != lyrics.LookingUp || e.LyricJSON != "" || e.LyricText != "" {
+			continue
+		}
+		worker.Enqueue(lyrics.Job{PartyID: p.ID, EntryID: e.ID, Track: lyrics.Track{
+			Provider: e.Provider, ID: e.TrackID, Title: e.Title, Artist: e.Artist,
+			Album: e.Album, DurationMs: e.DurationMs,
+		}})
+	}
 }
 
 // fatal logs the reason and exits: a process that cannot do its job must not

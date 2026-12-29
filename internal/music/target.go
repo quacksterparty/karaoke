@@ -64,7 +64,9 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 	if q, err := t.c.queue(ctx); err == nil && q.CurrentItem != nil {
 		previous = q.CurrentItem.QueueItemID
 	}
-	if err := t.c.playOne(ctx, a.TrackID); err != nil {
+	// Not cancellable: an abandoned request could still start the song after
+	// the Stop that follows an interrupted start.
+	if err := t.c.playOne(context.WithoutCancel(ctx), a.TrackID); err != nil {
 		return err
 	}
 	// The queue item our play_media created is the only proof MA took the
@@ -123,7 +125,30 @@ func (t *Target) Pause(ctx context.Context, a party.Attempt) error {
 	if !t.ours(a) {
 		return nil
 	}
-	return t.c.call(ctx, "player_queues/pause", map[string]any{"queue_id": t.c.queueID}, nil)
+	if err := t.c.call(ctx, "player_queues/pause", map[string]any{"queue_id": t.c.queueID}, nil); err != nil {
+		return err
+	}
+	t.show(a, false)
+	return nil
+}
+
+// show puts a finished pause or resume in the display sample. Pages read it
+// right after the action and are not told to look again when MA reports it.
+func (t *Target) show(a party.Attempt, playing bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.matches(a) {
+		return
+	}
+	now := time.Now()
+	snap, ok := t.cur.playback.snapshot(now)
+	if !ok {
+		return
+	}
+	t.cur.playback.position = snap.Position.Seconds()
+	t.cur.playback.playing = playing
+	t.cur.playback.anchoredAt = now
+	t.cur.playback.seenAt = now
 }
 
 // Resume continues the parked position when MA still holds this attempt, and
@@ -145,7 +170,11 @@ func (t *Target) Resume(ctx context.Context, a party.Attempt) error {
 	if itemID == "" || !q.onItem(itemID) || q.Ended || q.nearEnd(a.Duration) {
 		return t.Play(ctx, a)
 	}
-	return t.c.call(ctx, "player_queues/resume", map[string]any{"queue_id": t.c.queueID}, nil)
+	if err := t.c.call(ctx, "player_queues/resume", map[string]any{"queue_id": t.c.queueID}, nil); err != nil {
+		return err
+	}
+	t.show(a, true)
+	return nil
 }
 
 func (t *Target) Stop(ctx context.Context) error {
