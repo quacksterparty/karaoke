@@ -7,8 +7,8 @@ import type { Payload } from "./lyric-types.js";
 /**
  * Event is one push invalidation from GET /api/v1/events: a kind and the
  * revision it moved to. Revision and PlayID are decimal strings, so the browser
- * compares revisions exactly instead of rounding them. The stream carries no
- * other state; a route refetches its own snapshot on a newer revision.
+ * compares revisions exactly instead of rounding them. The route refetches
+ * its metadata snapshot on a newer revision.
  */
 export interface Event {
   kind: string;
@@ -268,7 +268,19 @@ export interface RoomState {
   missing_lyrics: string[];
 }
 /**
- * StageState is one poll of the room display. Revision, PlayID, LyricsRevision
+ * StagePlayback is the named playback event on the stage stream. It can
+ * change without a party revision bump. An unavailable sample has no position.
+ */
+export interface StagePlayback {
+  revision: string;
+  play_id: string;
+  available: boolean;
+  playing: boolean;
+  position: number /* float64 */;
+  sampled_at: number /* int64 */;
+}
+/**
+ * StageState is one snapshot of the room display. Revision, PlayID, LyricsRevision
  * and CursorRevision are decimal strings: the stage compares them exactly and
  * keys the track's lifetime by PlayID, never by a rounded number. Position is
  * the playback anchor in seconds, sampled_at the moment it was read in Unix

@@ -83,12 +83,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		return c, nil
 	}
 
-	q, err := c.queue(ctx)
-	if err != nil {
+	if _, err := c.queue(ctx); err != nil {
 		return nil, fmt.Errorf("queue %q: %w", c.queueID, err)
-	}
-	if q.QueueID != c.queueID {
-		return nil, fmt.Errorf("queue %q not found (got %q)", c.queueID, q.QueueID)
 	}
 	if err := c.neutralise(ctx); err != nil {
 		return nil, err
@@ -236,6 +232,9 @@ func (c *Client) queue(ctx context.Context) (*playerQueue, error) {
 	if err := c.call(ctx, "player_queues/get", map[string]any{"queue_id": c.queueID}, &q); err != nil {
 		return nil, err
 	}
+	if q.QueueID != c.queueID {
+		return nil, fmt.Errorf("unexpected queue id %q", q.QueueID)
+	}
 	return &q, nil
 }
 
@@ -322,7 +321,6 @@ type searchResults struct {
 type queueItem struct {
 	QueueItemID string `json:"queue_item_id"`
 	Name        string `json:"name"`
-	Duration    int    `json:"duration"`
 	MediaItem   *struct {
 		URI  string `json:"uri"`
 		Name string `json:"name"`
@@ -334,6 +332,10 @@ type playerQueue struct {
 	State           string     `json:"state"`
 	Ended           bool       `json:"ended"`
 	ElapsedTime     float64    `json:"elapsed_time"`
+	ElapsedTimeAt   float64    `json:"elapsed_time_last_updated"`
+	PlaybackSpeed   float64    `json:"playback_speed"`
+	Active          *bool      `json:"active"`
+	Available       *bool      `json:"available"`
 	Items           int        `json:"items"`
 	RepeatMode      string     `json:"repeat_mode"`
 	AutoplayEnabled bool       `json:"autoplay_enabled"`

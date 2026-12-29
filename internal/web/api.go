@@ -80,11 +80,13 @@ func searchParams(r *http.Request) (q string, show int) {
 }
 
 func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.guestSession(r); !ok {
+	sess, _, ok := s.guestSession(r)
+	if !ok {
 		writeAPIError(w, http.StatusUnauthorized, "unauthenticated", "Open your party invite link to join the queue.")
 		return
 	}
-	if !s.limiter.allow("search:"+s.clientIP(r), 60, time.Minute) {
+	// Per guest, not per address: a party often shares one address.
+	if !s.limiter.allow("search:"+strconv.FormatInt(sess.GuestID, 10), 60, time.Minute) {
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Slow down a moment, then search again.")
 		return
 	}
@@ -132,7 +134,7 @@ func (s *Server) apiAddRequest(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "unauthenticated", "Open your party invite link to join the queue.")
 		return
 	}
-	if !s.limiter.allow("request:"+s.clientIP(r), 30, time.Minute) {
+	if !s.limiter.allow("request:"+strconv.FormatInt(sess.GuestID, 10), 30, time.Minute) {
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Slow down a moment, then add a song.")
 		return
 	}

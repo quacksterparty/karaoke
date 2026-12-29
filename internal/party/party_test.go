@@ -77,6 +77,58 @@ func queueIDs(t *testing.T, s *Store, partyID int64) []int64 {
 	return ids
 }
 
+func TestReadRoomKeepsQueueAndGuestAtOneRevision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := testStore(t)
+	p, guests := joinTests(t, s, "Ada")
+	ada := guests[0]
+	session := &Session{PartyID: p.ID, GuestID: ada.ID}
+
+	first, err := s.Request(ctx, p.ID, ada.ID, songA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Request(ctx, p.ID, ada.ID, songB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	playing, _, err := s.Advance(ctx, p.ID, p.ActivePlay, EntrySkipped, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Boost(ctx, p.ID, ada.ID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	room, err := s.ReadRoom(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.Revision <= playing.Revision || room.Party.Revision != room.Revision ||
+		room.Party.ActivePlay != playing.ActivePlay {
+		t.Fatalf("snapshot revision %d, party %+v", room.Revision, room.Party)
+	}
+	if len(room.Queue) != 2 || room.Current != room.Queue[0] || room.Current.ID != first.ID ||
+		room.Queue[1].ID != second.ID || !room.Queue[1].BoostSeq.Valid || !room.Guest.BoostSpent {
+		t.Fatalf("snapshot did not join the queue, current song, and boost: %+v", room)
+	}
+
+	if err := s.EndParty(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	idle, err := s.ReadRoom(ctx, nil)
+	if err != nil || idle.Party != nil || idle.Revision <= room.Revision {
+		t.Fatalf("inactive snapshot = %+v, err = %v", idle, err)
+	}
+	if _, err := s.EnsureParty(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadRoom(ctx, session); !errors.Is(err, ErrNoParty) {
+		t.Fatalf("old guest could read the replacement party: %v", err)
+	}
+}
+
 func TestWaitingCapAndDuplicates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

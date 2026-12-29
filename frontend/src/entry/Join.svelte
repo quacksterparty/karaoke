@@ -1,58 +1,23 @@
-<!--
-  The invite entry screen: checks the link once, sends a returning guest back
-  to the room, and claims a name. Join sets its HttpOnly cookie from Go and
-  lands on /room.
--->
 <script lang="ts">
-  import Button from "../ui/Button.svelte";
-  import Brand from "../ui/Brand.svelte";
-  import Page from "../ui/Page.svelte";
-  import { getAbortSignal } from "svelte";
+  import { getAbortSignal, tick } from "svelte";
   import { describeEntryError, getInvite, joinParty } from "../lib/api";
+  import Brand from "../ui/Brand.svelte";
+  import Button from "../ui/Button.svelte";
+  import Page from "../ui/Page.svelte";
 
   let { invite }: { invite: string } = $props();
 
-  let checking = $state(true);
-  let invalid = $state(false);
   let name = $state("");
   let busy = $state(false);
   let failure = $state("");
-  let field = $state<HTMLInputElement | null>(null);
+  let field = $state<HTMLInputElement>();
+  let inviteCheck = $derived(checkInvite(invite, getAbortSignal()));
 
-  // A dead invite never shows a name form, and a guest that already joined
-  // goes straight back to the room instead of claiming a second name. The
-  // signal dies with the route, so a slow read cannot answer a form that left.
-  $effect(() => {
-    const signal = getAbortSignal();
-    void (async () => {
-      try {
-        const found = await getInvite(invite, signal);
-        if (signal.aborted) {
-          return;
-        }
-        if (found.joined) {
-          window.location.assign("/room");
-          return;
-        }
-      } catch (err) {
-        if (!signal.aborted) {
-          invalid = true;
-          failure = describeEntryError(err);
-        }
-      } finally {
-        if (!signal.aborted) {
-          checking = false;
-        }
-      }
-    })();
-  });
-
-  // Focus the name as soon as the form exists, and again after a refusal.
-  $effect(() => {
-    if (!checking && !invalid) {
-      field?.focus();
-    }
-  });
+  async function checkInvite(code: string, signal: AbortSignal): Promise<boolean> {
+    const { joined } = await getInvite(code, signal);
+    if (joined && !signal.aborted) window.location.assign("/room");
+    return joined;
+  }
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
@@ -73,6 +38,7 @@
     } catch (err) {
       failure = describeEntryError(err);
       busy = false;
+      await tick();
       field?.focus();
     }
   }
@@ -85,31 +51,36 @@
 <Page narrow>
   <Brand />
 
-  {#if checking}
+  {#await inviteCheck}
     <p class="hint" aria-live="polite">Checking your invite…</p>
-  {:else if invalid}
-    <p class="alert" role="alert">{failure}</p>
-  {:else}
-    <p class="hint">Pick the name the room will see next to your songs.</p>
-    {#if failure}
-      <p class="alert" role="alert">{failure}</p>
+  {:then joined}
+    {#if joined}
+      <p class="hint" aria-live="polite">Opening the room…</p>
+    {:else}
+      <p class="hint">Pick the name the room will see next to your songs.</p>
+      {#if failure}
+        <p class="alert" role="alert">{failure}</p>
+      {/if}
+      <form onsubmit={submit}>
+        <label for="name">Your name</label>
+        <input
+          id="name"
+          bind:value={name}
+          bind:this={field}
+          {@attach (node) => node.focus()}
+          maxlength="32"
+          autocomplete="nickname"
+          required
+          disabled={busy}
+        />
+        <Button type="submit" disabled={busy || name.trim() === ""}>
+          {busy ? "Joining…" : "Join the queue"}
+        </Button>
+      </form>
     {/if}
-    <form onsubmit={submit}>
-      <label for="name">Your name</label>
-      <input
-        id="name"
-        bind:value={name}
-        bind:this={field}
-        maxlength="32"
-        autocomplete="nickname"
-        required
-        disabled={busy}
-      />
-      <Button type="submit" disabled={busy || name.trim() === ""}>
-        {busy ? "Joining…" : "Join the queue"}
-      </Button>
-    </form>
-  {/if}
+  {:catch err}
+    <p class="alert" role="alert">{describeEntryError(err)}</p>
+  {/await}
 </Page>
 
 <style>

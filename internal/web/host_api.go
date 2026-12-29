@@ -18,9 +18,8 @@ var (
 	errInconsistentState = errors.New("web: the room changed while it was read")
 )
 
-// hostSnapshotTries bounds the resync of a host read. The playback sample is
-// taken after the SQLite window and can be a provider call, so a song change
-// inside the window is retried instead of reported under the wrong attempt.
+// The active attempt can change after the transaction releases SQLite,
+// while the host is sampling playback.
 const hostSnapshotTries = 3
 
 // requireHost answers true only for a signed-in host. A guest is a role
@@ -59,80 +58,50 @@ func (s *Server) writeHostState(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// hostState builds one host snapshot. The queue and the party row come from the
-// same read window; the position sample may be a provider call, so it is only
-// reported when the attempt did not move inside that window.
 func (s *Server) hostState(ctx context.Context) (api.HostState, error) {
-	p, err := s.store.Party(ctx)
-	if errors.Is(err, party.ErrNoParty) {
-		return s.inactiveHostState(ctx), nil
-	}
-	if err != nil {
-		return api.HostState{}, err
-	}
-	revision := p.Revision
-	for try := 0; try < hostSnapshotTries; try++ {
-		read, err := s.readRoom(ctx, p.ID, revision)
-		if errors.Is(err, party.ErrNoParty) {
-			// The party ended, or a new one replaced it inside the read.
-			if p, err = s.store.Party(ctx); errors.Is(err, party.ErrNoParty) {
-				return s.inactiveHostState(ctx), nil
-			} else if err != nil {
-				return api.HostState{}, err
-			}
-			revision = p.Revision
-			continue
-		}
+	for range hostSnapshotTries {
+		room, err := s.store.ReadRoom(ctx, nil)
 		if err != nil {
 			return api.HostState{}, err
 		}
-		if read.party.Revision != read.revision {
-			// readRoom ran out of retries: the data and the revision are from
-			// different windows, so neither is reported.
-			revision = read.party.Revision
-			continue
+		p := room.Party
+		revision := strconv.FormatInt(room.Revision, 10)
+		if p == nil {
+			return api.HostState{
+				Revision:    revision,
+				Output:      s.outputName(),
+				OutputID:    s.outputID(),
+				OutputReady: s.outputReady(),
+				Queue:       []api.QueueEntry{},
+			}, nil
 		}
-		now := s.nowPlaying(ctx, read.current, read.party, lyricViewer{host: true})
+
+		now := s.nowPlaying(ctx, room.Current, p, lyricViewer{host: true})
 		latest, err := s.store.Party(ctx)
 		if errors.Is(err, party.ErrNoParty) {
-			return s.inactiveHostState(ctx), nil
+			continue
 		}
 		if err != nil {
 			return api.HostState{}, err
 		}
-		if latest.ID != read.party.ID || latest.ActivePlay != read.party.ActivePlay {
-			// The party or the song changed while the sample was taken: retry,
-			// rather than showing an old attempt as current.
-			p, revision = latest, latest.Revision
+		if latest.ID != p.ID || latest.ActivePlay != p.ActivePlay {
 			continue
 		}
+		join := s.joinURL(p)
 		return api.HostState{
-			Revision:    strconv.FormatInt(read.revision, 10),
+			Revision:    revision,
 			Active:      true,
-			State:       read.party.State,
-			InviteURL:   s.joinURL(read.party),
-			InviteQR:    s.qr(s.joinURL(read.party)),
+			State:       p.State,
+			InviteURL:   join,
+			InviteQR:    s.qr(join),
 			Output:      s.outputName(),
 			OutputID:    s.outputID(),
 			OutputReady: s.outputReady(),
 			Now:         now,
-			Queue:       hostQueueView(read.queue),
+			Queue:       hostQueueView(room.Queue),
 		}, nil
 	}
 	return api.HostState{}, errInconsistentState
-}
-
-// inactiveHostState is the no-party console. The revision is the store's
-// counter, which outlives the party, so an ended party still moves forward.
-func (s *Server) inactiveHostState(ctx context.Context) api.HostState {
-	return api.HostState{
-		Revision:    strconv.FormatInt(s.store.Revision(ctx), 10),
-		State:       "",
-		Output:      s.outputName(),
-		OutputID:    s.outputID(),
-		OutputReady: s.outputReady(),
-		Queue:       []api.QueueEntry{},
-	}
 }
 
 // outputReady reports whether a song could play: the fake player always can,

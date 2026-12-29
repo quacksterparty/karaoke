@@ -1,9 +1,5 @@
-<!--
-  The shared phone lyric surface: the Now Playing card plus the one paste
-  dialog. The page keeps the dialog target so a queue row and the card open the
-  same form, and the dialog stays mounted while the song changes.
--->
 <script lang="ts">
+  import { describeApiError, pasteLyrics, stepLyricLine } from "../lib/api";
   import type { NowPlaying } from "../lib/api-types";
   import NowPlayingCard from "./NowPlayingCard.svelte";
   import PasteLyricsDialog from "./PasteLyricsDialog.svelte";
@@ -12,18 +8,54 @@
   let {
     now,
     target,
-    savePaste,
-    stepLine,
     openPaste,
     closePaste,
+    refresh,
+    handleSessionLoss,
+    notify,
   }: {
     now: NowPlaying | null;
     target: PasteTarget | null;
-    savePaste: (target: PasteTarget, text: string) => Promise<WriteResult>;
-    stepLine: (playID: string, direction: 1 | -1) => Promise<WriteResult>;
     openPaste: (target: PasteTarget) => void;
     closePaste: () => void;
+    refresh: () => void;
+    handleSessionLoss: (err: unknown) => boolean;
+    notify: (message: string) => void;
   } = $props();
+
+  async function savePaste(
+    song: PasteTarget,
+    text: string,
+  ): Promise<WriteResult> {
+    try {
+      await pasteLyrics(song.entryID, text);
+    } catch (err) {
+      handleSessionLoss(err);
+      return { ok: false, message: describeApiError(err) };
+    }
+    const message = `Lyrics saved for ${song.title}.`;
+    notify(message);
+    refresh();
+    return { ok: true, message };
+  }
+
+  async function stepLine(
+    playID: string,
+    direction: 1 | -1,
+  ): Promise<WriteResult> {
+    try {
+      await stepLyricLine(playID, direction);
+    } catch (err) {
+      // A stale attempt needs a fresh snapshot, not another write.
+      if (!handleSessionLoss(err)) refresh();
+      return { ok: false, message: describeApiError(err) };
+    }
+    refresh();
+    return {
+      ok: true,
+      message: direction === 1 ? "Next line." : "Previous line.",
+    };
+  }
 </script>
 
 {#if now}

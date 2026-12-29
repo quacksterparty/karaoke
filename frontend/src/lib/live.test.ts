@@ -1,16 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseLiveEvent, revisionValue, subscribe } from "./live";
+import { parseLiveEvent, parseStagePlayback, revisionValue, subscribe } from "./live";
 
 type Listener = (message: MessageEvent) => void;
 
 /** fakeSources records every stream the helper opens, like a browser would. */
-class FakeEventSource {
+class FakeEventSource extends EventTarget {
   static all: FakeEventSource[] = [];
   readonly url: string;
   onmessage: Listener | null = null;
+  onerror: (() => void) | null = null;
   closed = false;
 
   constructor(url: string) {
+    super();
     this.url = url;
     FakeEventSource.all.push(this);
   }
@@ -90,6 +92,30 @@ describe("subscribe", () => {
     source.emit({ kind: "room", revision: "7", play_id: "1" });
 
     expect(seen).toHaveLength(2);
+  });
+
+  it("delivers named playback samples without advancing the revision", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const invalidate = vi.fn();
+    const onPlayback = vi.fn();
+    const onDisconnect = vi.fn();
+    const stop = subscribe("stage", "5", invalidate, { onPlayback, onDisconnect });
+    const source = FakeEventSource.all[0]!;
+    const sample = {
+      revision: "5", play_id: "9007199254740993", position: 14.5,
+      available: true, playing: true, sampled_at: 17,
+    };
+    source.dispatchEvent(new MessageEvent("playback", { data: JSON.stringify(sample) }));
+    expect(onPlayback).toHaveBeenCalledWith(sample);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    expect(parseStagePlayback(JSON.stringify({ ...sample, play_id: 1 }))).toBeNull();
+    expect(parseStagePlayback(JSON.stringify({ ...sample, sampled_at: -1 }))).toBeNull();
+    expect(parseStagePlayback(JSON.stringify({ ...sample, position: "14.5" }))).toBeNull();
+    source.onerror?.();
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    stop();
+    expect(FakeEventSource.all).toHaveLength(1);
   });
 
   it("starts from the sentinel when there is no usable revision", () => {

@@ -1,180 +1,133 @@
-<!--
-  The stage display at /stage: the room screen the host opens on a TV. It
-  polls /api/v1/stage/state (2 s idle, 500 ms while a song plays), wakes on the
-  stage push stream and on foreground, and moves one lyric track instead of
-  rebuilding it. The geometry is written from script; the stage owns its styles.
--->
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Payload } from "../lib/lyric-types.js";
   import { ApiError, getStageState, saveStageQR } from "../lib/api";
-  import type { StageIdle, StageQueue, StageState, StageTrack } from "../lib/api-types";
+  import type { StagePlayback, StageState } from "../lib/api-types";
   import { subscribe } from "../lib/live";
   import Theme from "../ui/Theme.svelte";
   import { accentFrom } from "./accent";
-  import { browserClock, createStageOrder, createStagePoller } from "./controller";
-  import type { StagePoller } from "./controller";
+  import {
+    browserClock,
+    createStageOrder,
+    createStagePoller,
+    type StagePoller,
+  } from "./controller";
+  import { frame } from "./frame";
   import LyricTrack from "./LyricTrack.svelte";
-  import { createPaint } from "./paint";
-  import type { StageRefs } from "./paint";
   import QrBox from "./QrBox.svelte";
   import type { QrGeometry } from "./qr";
-  import { createStage } from "./state";
+  import { applyPlayback, applyStagePlayback, positionAt, type Playback } from "./state";
   import { layoutTrack } from "./track";
 
-  /** The idle invite QR is sized from the screen, bounded to read from a sofa. */
-  const IDLE_QR_RATIO = 0.36;
-  const IDLE_QR_MAX = 360;
-  /** The frame the lyric track is aimed at, as the legacy stage runs it. */
   const TICK_MS = 100;
-
-  const stage = createStage();
+  const STREAM_STALE_MS = 4000;
   const order = createStageOrder();
-  const paint = createPaint(() =>
-    viewportEl !== null && trackEl !== null && progressEl !== null && fillEl !== null && timeEl !== null
-      ? { viewport: viewportEl, track: trackEl, progress: progressEl, fill: fillEl, time: timeEl }
-      : null,
-  );
 
-  // Everything that renders; the per-frame coordinates stay in paint.ts.
-  let mode = $state<"idle" | "track">("idle");
-  let idle = $state.raw<StageIdle | null>(null);
-  let output = $state("");
+  let snapshot = $state.raw<StageState | null>(null);
+  let playback = $state.raw<Playback | null>(null);
+  let now = $state(0);
   let accent = $state<string>();
-  let queue = $state.raw<StageQueue[]>([]);
-  let song = $state.raw<StageTrack | null>(null);
-  let lyrics = $state.raw<Payload | null>(null);
-  let qr = $state.raw<QrGeometry & { url: string }>({ url: "", x: -1, y: -1, size: -1 });
-  let ready = $state(false);
   let signedOut = $state(false);
-  let height = $state(window.innerHeight);
-
-  let viewportEl = $state.raw<HTMLDivElement | null>(null);
-  let trackEl = $state.raw<HTMLDivElement | null>(null);
-  let progressEl = $state.raw<HTMLDivElement | null>(null);
-  let fillEl = $state.raw<HTMLDivElement | null>(null);
-  let timeEl = $state.raw<HTMLParagraphElement | null>(null);
-
-  // Handles stay plain: only what renders is reactive.
   let poller: StagePoller | null = null;
   let stopLive: (() => void) | null = null;
-  let qrDragging = false;
+  let lastPushAt: number | null = null;
 
-  let layout = $derived(mode === "track" ? layoutTrack(lyrics) : null);
+  let idle = $derived(snapshot?.idle);
+  let queue = $derived(snapshot?.queue ?? []);
   let previewQueue = $derived(queue.slice(0, 8));
-  let idleQrPx = $derived(Math.round(Math.min(height * IDLE_QR_RATIO, IDLE_QR_MAX)));
+  let song = $derived(playback === null ? undefined : snapshot?.track);
+  let cover = $derived(song?.cover_url);
   let metaSub = $derived(
-    song === null ? "" : [song.artist, song.requester].filter((part) => part !== "").join(" · "),
+    [song?.artist, song?.requester].filter(Boolean).join(" · "),
   );
-  let art = $derived(song !== null && song.cover_url !== "" ? `url("${cssURL(song.cover_url)}")` : "none");
-  let next = $derived.by(() => {
-    const index = queue.findIndex((row) => row.current);
-    return queue[index + 1] ?? (index < 0 ? queue[0] : undefined) ?? null;
+  let art = $derived(cover ? `url("${cssURL(cover)}")` : "none");
+  let next = $derived(queue[queue.findIndex((row) => row.current) + 1]);
+
+  let lyrics = $derived(playback?.lyrics);
+  let layout = $derived(layoutTrack(lyrics));
+  let playing = $derived(playback?.playing === true);
+  let view = $derived(
+    playback === null
+      ? null
+      : frame({
+          ...layout,
+          t: positionAt(playback, now),
+          cursor: snapshot?.cursor ?? 0,
+          duration: playback.duration,
+          playing,
+          partyState: snapshot?.state ?? "",
+          credit: lyrics?.credit ?? "",
+        }),
+  );
+
+  $effect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => (now = browserClock.now()), TICK_MS);
+    return () => window.clearInterval(timer);
   });
 
-  // A song or lyric change resets the track after the DOM patch, so the first
-  // frame of a new song is placed instead of eased from the previous one.
   $effect(() => {
-    paint.reset(layout);
-  });
-
-  // The accent belongs to the cover, exactly as the legacy stage reads it.
-  $effect(() => {
-    const cover = song?.cover_url;
-    if (cover) return accentFrom(cover, (color) => (accent = color));
     accent = undefined;
+    if (cover) return accentFrom(cover, (color) => (accent = color));
   });
 
   onMount(() => {
-    const ticker = window.setInterval(() => paint.tick(stage, browserClock.now()), TICK_MS);
     poller = createStagePoller({
       clock: browserClock,
       shown: () => ({
-        since: stage.lyricsRevision ?? "-1",
-        play: stage.trackPlayID === "" ? "0" : stage.trackPlayID,
+        since: playback?.lyricsRevision ?? "-1",
+        play: playback?.playID ?? "0",
       }),
       load: getStageState,
       accept: acceptRead,
-      idle: () => stage.mode === "idle",
+      idle: () => playback === null,
+      streaming: () =>
+        lastPushAt !== null && (playback === null || browserClock.now() - lastPushAt < STREAM_STALE_MS),
       fail,
     });
     poller.start();
-    return () => {
-      window.clearInterval(ticker);
-      poller?.stop();
-      stopLive?.();
-      stopLive = null;
-    };
+    return stop;
   });
 
-  // acceptRead folds one poll in. Ordering is checked here rather than in the
-  // view, so a delayed read can never redraw the page the host just left.
   function acceptRead(payload: StageState): boolean {
-    if (!order(payload)) {
-      return false;
-    }
-    const dirty = stage.apply(payload, browserClock.now());
-    if (dirty === null) {
-      return true;
-    }
-    ready = true;
-    ensureLive(payload.revision);
-    mode = stage.mode;
-    // An equal lyric payload keeps the same DOM and the same layout: only a new
-    // attempt or new lines hand the track a new object.
-    if (stage.lyrics !== lyrics) {
-      lyrics = stage.lyrics;
-    }
-    // The view metadata follows every accepted read, not only the parts the
-    // payload marked dirty: a second song changes the queue while the attempt
-    // and its lyrics stay the same, and a QR move changes nothing else.
-    if (stage.mode === "idle") {
-      idle = payload.idle ?? null;
-      output = payload.output;
-    } else {
-      const track = payload.track ?? null;
-      // A no-op read must not restart the cover art or its accent.
-      if (track === null || JSON.stringify(track) !== JSON.stringify(song)) {
-        song = track;
-      }
-    }
-    queue = payload.queue;
-    const placement = { url: payload.qr, x: payload.qr_x, y: payload.qr_y, size: payload.qr_size };
-    if (
-      placement.url !== qr.url ||
-      placement.x !== qr.x ||
-      placement.y !== qr.y ||
-      placement.size !== qr.size
-    ) {
-      qr = placement;
-    }
+    if (!order(payload)) return false;
+
+    now = browserClock.now();
+    playback = applyPlayback(playback, payload, now);
+    snapshot = payload;
+    stopLive ??= subscribe("stage", payload.revision, () => poller?.wake(), {
+      onPlayback: acceptPush,
+      onDisconnect: resumePolling,
+    });
     return true;
   }
 
-  // Push only says the revision moved: it wakes a poll, it never edits the page.
-  function ensureLive(revision: string): void {
-    if (stopLive !== null || signedOut) {
-      return;
-    }
-    stopLive = subscribe("stage", revision, () => poller?.wake());
+  function acceptPush(sample: StagePlayback): void {
+    // A new party can reuse a play ID. Wait for its metadata before moving the clock.
+    if (sample.revision !== snapshot?.revision || sample.play_id !== snapshot?.play_id) return;
+    now = browserClock.now();
+    lastPushAt = now;
+    playback = applyStagePlayback(playback, sample, now);
+  }
+
+  function resumePolling(): void {
+    if (lastPushAt === null) return;
+    lastPushAt = null;
+    poller?.wake();
+  }
+
+  function stop(): void {
+    poller?.stop();
+    stopLive?.();
+    stopLive = null;
   }
 
   function fail(err: unknown): void {
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-      // The host session is gone: this display must not keep showing the party.
       signedOut = true;
-      poller?.stop();
-      stopLive?.();
-      stopLive = null;
-      idle = null;
-      song = null;
-      lyrics = null;
-      queue = [];
-      mode = "idle";
-      return;
+      stop();
+      snapshot = null;
+      playback = null;
     }
-    // A dropped connection or a server hiccup keeps the last frame: the next
-    // poll retries and the stream reconnects by itself.
   }
 
   // A lost save only means the server keeps the placement it already had.
@@ -185,12 +138,6 @@
   function onVisibilityChange(): void {
     if (document.visibilityState === "visible") {
       poller?.wake();
-    }
-  }
-
-  function onResize(): void {
-    if (!qrDragging) {
-      paint.resize();
     }
   }
 
@@ -205,41 +152,36 @@
   <link rel="icon" href="/static/duck.svg" />
 </svelte:head>
 
-<svelte:window bind:innerHeight={height} onresize={onResize} onfocus={() => poller?.wake()} />
+<svelte:window onfocus={() => poller?.wake()} />
 <svelte:document onvisibilitychange={onVisibilityChange} />
 
 <Theme>
-{#if signedOut}
   <div class="stage" style:--accent={accent}>
     <main class="stage-root">
+      {#if !signedOut}
+        <div class="art" style:background-image={art}></div>
+        <div class="scrim"></div>
+      {/if}
       <div class="stage-body">
-        <p class="muted">The host session ended. Sign in on the host console to show the stage.</p>
-      </div>
-    </main>
-  </div>
-{:else}
-  <div class="stage" style:--accent={accent}>
-    <main class="stage-root">
-      <div class="art" style:background-image={art}></div>
-      <div class="scrim"></div>
-      <div class="stage-body">
-        {#if mode === "track"}
-          <LyricTrack {layout} bind:viewport={viewportEl} bind:track={trackEl} />
-        {:else if ready}
+        {#if signedOut}
+          <p class="muted">The host session ended. Sign in on the host console to show the stage.</p>
+        {:else if playback && view}
+          <LyricTrack {layout} {view} playID={playback.playID} />
+        {:else if snapshot}
           <div class="idle">
             <h1 class="brand">
               <img class="brand-duck" src="/static/duck.svg" alt="" />
               Quackster <span class="brand-suffix">Karaoke</span>
             </h1>
-            {#if idle !== null && idle.qr !== ""}
-              <img class="qr" src={idle.qr} alt="Invite QR code" width={idleQrPx} height={idleQrPx} />
+            {#if idle?.qr}
+              <img class="qr" src={idle.qr} alt="Invite QR code" />
             {/if}
-            {#if idle !== null && idle.join_url !== ""}
+            {#if idle?.join_url}
               <p class="invite">{idle.join_url}</p>
             {/if}
             <p class="eyebrow">Scan to add a song</p>
-            {#if output !== ""}
-              <p class="muted small">{output}</p>
+            {#if snapshot.output}
+              <p class="muted small">{snapshot.output}</p>
             {/if}
             <div class="idle-queue">
               {#if previewQueue.length === 0}
@@ -262,50 +204,45 @@
         {/if}
       </div>
 
-      <footer class="stage-footer" hidden={mode !== "track"}>
-        {#if song !== null}
-          {#if song.cover_url !== ""}
+      {#if song && snapshot && view}
+        <footer class="stage-footer">
+          {#if song.cover_url}
             <img class="cover" src={song.cover_url} alt="" />
-          {:else}
-            <img class="cover" alt="" hidden />
           {/if}
           <div class="meta">
             <p class="meta-title">{song.title}</p>
             <p class="meta-sub">{metaSub}</p>
           </div>
-        {/if}
-        <div
-          class="progress"
-          role="progressbar"
-          aria-label="Song progress"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="0"
-          bind:this={progressEl}
-        >
-          <div class="progress-fill" bind:this={fillEl}></div>
-        </div>
-        <p class="stage-time muted small" bind:this={timeEl}></p>
-        {#if next !== null}
-          <div class="next-row">
-            {#if next.cover_url !== ""}
-              <img class="next-cover" src={next.cover_url} alt="" />
-            {:else}
-              <img class="next-cover" alt="" hidden />
-            {/if}
-            <span class="next-text">Next · {next.title} — {next.artist}{next.name !== "" ? ` · ${next.name}` : ""}</span>
+          <div
+            class="progress"
+            role="progressbar"
+            aria-label="Song progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={view.progress.valueNow}
+          >
+            <div class="progress-fill" style:width={`${view.progress.pct.toFixed(1)}%`}></div>
           </div>
-        {/if}
-      </footer>
+          <p class="stage-time muted small">{view.progress.text}</p>
+          {#if next}
+            <div class="next-row">
+              {#if next.cover_url}
+                <img class="next-cover" src={next.cover_url} alt="" />
+              {/if}
+              <span class="next-text">Next · {next.title} — {next.artist}{next.name ? ` · ${next.name}` : ""}</span>
+            </div>
+          {/if}
+        </footer>
 
-      <img class="stage-logo" src="/static/duck.svg" alt="" hidden={mode !== "track"} />
-
-      {#if mode === "track"}
-        <QrBox url={qr.url} saved={qr} onSave={saveQr} onDragChange={(dragging) => (qrDragging = dragging)} />
+        <img class="stage-logo" src="/static/duck.svg" alt="" />
+        <QrBox
+          url={snapshot.qr}
+          saved={{ x: snapshot.qr_x, y: snapshot.qr_y, size: snapshot.qr_size }}
+          onSave={saveQr}
+        />
       {/if}
     </main>
   </div>
-{/if}
 </Theme>
 
 <style>
@@ -314,8 +251,8 @@
     background: #fff;
     padding: 12px;
     border-radius: 12px;
-    width: 220px;
-    height: 220px;
+    width: min(36vh, 360px);
+    height: min(36vh, 360px);
     image-rendering: pixelated;
   }
 
@@ -407,12 +344,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  /* The footer is one display rule away from ignoring the hidden attribute, which
-     stage.js sets while no song plays. */
-  .stage-footer[hidden] {
-    display: none;
   }
 
   .stage-footer {
@@ -512,11 +443,6 @@
   .brand-suffix {
     color: var(--muted);
     font-weight: 600;
-  }
-
-  .idle .qr {
-    width: min(36vh, 360px);
-    height: min(36vh, 360px);
   }
 
   .invite {

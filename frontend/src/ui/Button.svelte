@@ -2,14 +2,21 @@
   import type { Snippet } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  let { children, tone = "accent", small = false, ...props }: HTMLButtonAttributes & {
+  let {
+    children,
+    tone = "accent",
+    small = false,
+    ...props
+  }: HTMLButtonAttributes & {
     children: Snippet;
     tone?: "accent" | "ghost" | "danger";
     small?: boolean;
   } = $props();
 </script>
 
-<button type="button" {...props} class={[tone, small && "small", props.class]}>{@render children()}</button>
+<button type="button" {...props} class={[tone, small && "small", props.class]}
+  >{@render children()}</button
+>
 
 <style>
   button {
@@ -40,6 +47,12 @@
     font-size: 0.85rem;
     border-radius: 10px;
   }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  button:disabled { opacity: 0.55; cursor: default; }
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
 </style>

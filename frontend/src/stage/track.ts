@@ -16,7 +16,7 @@ const RING_MIN_GAP = 2;
 const INTRO_RING_MIN = 2;
 
 export type Slot =
-  | { kind: "ring"; key: string; child: number; slot: RingSlot }
+  | { kind: "ring"; key: string; child: number; ringIndex: number }
   | { kind: "block"; key: string; child: number; index: number; lines: Line[] }
   | { kind: "line"; key: string; child: number; index: number; text: string }
   | { kind: "placeholder"; key: string; child: number; text: string };
@@ -78,8 +78,13 @@ export function layoutTrack(lyrics: Payload | null | undefined): TrackLayout {
 function pushRing(layout: TrackLayout, from: number, to: number, visibleFrom: number, blockIndex: number): void {
   const child = layout.slots.length;
   const slot: RingSlot = { child, from, to, visibleFrom, blockIndex };
+  layout.slots.push({
+    kind: "ring",
+    key: String(child),
+    child,
+    ringIndex: layout.ringSlots.length,
+  });
   layout.ringSlots.push(slot);
-  layout.slots.push({ kind: "ring", key: String(child), child, slot });
 }
 
 /** placeholderText is the one message a song with no lyric lines shows. */

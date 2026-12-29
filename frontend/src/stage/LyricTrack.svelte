@@ -1,55 +1,94 @@
-<!--
-  The stage lyric viewport: one track element that paint.ts moves with a single
-  transform, plus the countdown rings and positioned slots from the layout. The
-  layout decides the children, so a poll or a position sample never rebuilds
-  them; the viewport and track elements are handed back for the paint adapter.
--->
 <script lang="ts">
-  import { wordUnits } from "./lyrics.js";
-  import type { TrackLayout } from "./track.js";
+  import type { Frame } from "./frame";
+  import { wordUnits } from "./lyrics";
+  import { centerTrack } from "./paint";
+  import type { TrackLayout } from "./track";
 
   let {
     layout,
-    viewport = $bindable<HTMLDivElement | null>(null),
-    track = $bindable<HTMLDivElement | null>(null),
+    view,
+    playID,
   }: {
-    layout: TrackLayout | null;
-    viewport?: HTMLDivElement | null;
-    track?: HTMLDivElement | null;
+    layout: TrackLayout;
+    view: Frame;
+    playID: string;
   } = $props();
+
+  let viewport = $state<HTMLDivElement>();
+  let track = $state<HTMLDivElement>();
+  let activeIndex = $derived(view.index);
+  let lastLayout: TrackLayout | undefined;
+  let lastPlayID: string | undefined;
+
+  $effect(() => {
+    if (!viewport || !track) return;
+
+    const snap = lastLayout !== layout || lastPlayID !== playID;
+    lastLayout = layout;
+    lastPlayID = playID;
+    centerTrack(viewport, track, activeIndex, snap);
+  });
+
+  function observeViewport(element: HTMLDivElement): () => void {
+    const observer = new ResizeObserver(() => {
+      if (track) centerTrack(element, track, activeIndex, false);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }
 </script>
 
-<div class="lyric-viewport" bind:this={viewport}>
+<div class="lyric-viewport" bind:this={viewport} {@attach observeViewport}>
   <div class="lyric-track" bind:this={track}>
-    {#if layout}
-      {#each layout.slots as slot (slot.key)}
-        {#if slot.kind === "ring"}
-          <div class="ring-slot off">
-            <div class="ring"><span class="ring-count"></span></div>
+    {#each layout.slots as slot (slot.key)}
+      {#if slot.kind === "ring"}
+        {@const ring = view.ring.slots[slot.ringIndex]}
+        <div
+          class={["ring-slot", ring?.off && "off"]}
+          hidden={ring?.hidden ?? true}
+        >
+          <div class={["ring", ring?.held && "held"]} style:--p={ring?.percent}>
+            <span class="ring-count">{ring?.count}</span>
           </div>
-        {:else if slot.kind === "block"}
-          <div class="lyric-block">
-            <!-- Rows and words are positional: the sung state of a
-                 position is what changes, never which word it is. -->
-            {#each slot.lines as line, row (row)}
+        </div>
+      {:else}
+        <div
+          class={[
+            "lyric-block",
+            {
+              active: slot.child === activeIndex,
+              gone: slot.child < activeIndex,
+              placeholder: slot.kind === "placeholder",
+            },
+          ]}
+        >
+          {#if slot.kind === "block"}
+            {#each slot.lines as line, row (line)}
               <p class="lyric-line">
-                {#if line.words !== undefined && line.words.length > 0}
-                  {#each wordUnits(line.words) as word, index (index)}
-                    <span class="word">{word.text}</span>
+                {#if line.words?.length}
+                  {#each wordUnits(line.words) as word, index (word)}
+                    <span
+                      class={[
+                        "word",
+                        slot.child === activeIndex &&
+                          view.words?.rows[row]?.[index] &&
+                          "sung",
+                      ]}
+                    >
+                      {word.text}
+                    </span>
                   {/each}
                 {:else}
                   {line.text}
                 {/if}
               </p>
             {/each}
-          </div>
-        {:else if slot.kind === "line"}
-          <div class="lyric-block"><p class="lyric-line">{slot.text}</p></div>
-        {:else}
-          <p class="lyric-block placeholder">{slot.text}</p>
-        {/if}
-      {/each}
-    {/if}
+          {:else}
+            <p class="lyric-line">{slot.text}</p>
+          {/if}
+        </div>
+      {/if}
+    {/each}
   </div>
 </div>
 
@@ -103,26 +142,23 @@
       font-size 300ms ease;
   }
 
-  .lyric-block:global(.active) {
+  .lyric-block.active {
     color: var(--accent);
     font-weight: 800;
-    font-size: clamp(1.6rem, 3.6vw, 3.2rem);
+    --active-font-size: clamp(1.6rem, 3.6vw, 3.2rem);
+    font-size: var(--active-font-size);
     opacity: 1;
-    /* Air around the grown block, proportional to its size via em. Keep it out of
-       the transitions: an animated margin would move the slide's aim mid-flight. */
-    margin-block: 0.4em;
-    /* A block that carries several written lines must not stack them on top of
-       each other, which is what the base rule's small line height does at this
-       size. A length, not a ratio: the font-size transition must not drag the row
-       height along after the aim has been set. */
-    line-height: calc(clamp(1.6rem, 3.6vw, 3.2rem) * 1.15);
+    /* Use the final font size for spacing so the slide can measure its target
+       before the font transition finishes. */
+    margin-block: calc(var(--active-font-size) * 0.4);
+    line-height: calc(var(--active-font-size) * 1.15);
     transition:
       color 320ms ease,
       opacity 320ms ease,
       font-size 300ms ease;
   }
 
-  .lyric-block:global(.gone) {
+  .lyric-block.gone {
     opacity: 0.35;
   }
 
@@ -137,12 +173,12 @@
     margin: 0;
   }
 
-  .lyric-block:global(.active) .word {
+  .lyric-block.active .word {
     color: var(--text);
     transition: color 900ms ease;
   }
 
-  .lyric-block:global(.active) .word:global(.sung) {
+  .lyric-block.active .word.sung {
     color: var(--accent);
   }
 
@@ -161,7 +197,7 @@
     opacity: 0;
   }
 
-  .ring-slot:global([hidden]) {
+  .ring-slot[hidden] {
     display: none;
   }
 
@@ -195,11 +231,18 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .ring:global(.held) {
+  .ring.held {
     opacity: 0.6;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .lyric-track, .lyric-block, .lyric-block:global(.active), .word, .ring-slot, .ring { transition: none; }
+    .lyric-track,
+    .lyric-block,
+    .lyric-block.active,
+    .word,
+    .ring-slot,
+    .ring {
+      transition: none;
+    }
   }
 </style>

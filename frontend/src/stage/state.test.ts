@@ -1,161 +1,136 @@
-// Ported case for case from internal/web/static/stage-state.test.js. Each case
-// gets a fresh stage, and every payload is newer than the last, the way the
-// server's revisions are. Revisions and attempt ids are decimal strings now, so
-// the cases pin exact comparison instead of float rounding.
+import { describe, expect, it } from "vitest";
+import type { StageTrack } from "../lib/api-types";
+import type { Payload } from "../lib/lyric-types";
+import { applyPlayback, applyStagePlayback, positionAt } from "./state";
 
-import { beforeEach, describe, expect, it } from "vitest";
-import type { StageQueue, StageTrack } from "../lib/api-types";
-import { createStage } from "./state";
-import type { Stage, StagePayload } from "./state";
-
-let stage: Stage;
-let revision = 0n;
-
-beforeEach(() => {
-  stage = createStage();
-  revision = 0n;
-});
-
-const payload = (extra: Partial<StagePayload> = {}): StagePayload => {
-  revision += 1n;
-  return {
-    revision: String(revision),
-    play_id: "0",
-    position: 0,
-    playing: true,
-    lyrics_revision: "0",
-    ...extra,
-  };
-};
-
-const songTrack = (title: string): StageTrack => ({
-  title,
+const track: StageTrack = {
+  title: "Song",
   artist: "Artist",
   requester: "",
-  duration_ms: 180000,
+  duration_ms: 180_000,
   cover_url: "",
-});
+};
+const lyrics: Payload = {
+  status: "synced",
+  lines: [{ start: 1, end: 2, text: "hi" }],
+};
+const sample = {
+  play_id: "7",
+  track,
+  playing: true,
+  position: 0,
+  sampled_at: 0,
+  lyrics_revision: "1",
+};
 
-const track = (
-  playID: string,
-  title: string,
-  extra: Partial<StagePayload> = {},
-): StagePayload =>
-  payload({
-    play_id: playID,
-    track: songTrack(title),
-    lyrics: { lines: [], status: "synced" },
-    lyrics_revision: "1",
-    ...extra,
+describe("stage playback", () => {
+  it("reuses unchanged lyrics on same-attempt samples", () => {
+    const first = applyPlayback(null, { ...sample, lyrics }, 1000);
+    expect(applyPlayback(first, sample, 1500)?.lyrics).toBe(lyrics);
+    const duplicate = { ...lyrics };
+    expect(
+      applyPlayback(first, { ...sample, lyrics: duplicate }, 2000)?.lyrics,
+    ).toBe(lyrics);
   });
 
-describe("stage state", () => {
-  it("a new song rebuilds the shell and the lyric track", () => {
-    expect(stage.apply(track("7", "Song A"), 1000)).toEqual(["song", "lyrics"]);
-    expect(stage.mode).toBe("track");
+  it("accepts new lyrics for the same attempt", () => {
+    const first = applyPlayback(null, { ...sample, lyrics }, 1000);
+    const updated: Payload = { status: "plain_only", plain: "new words" };
+    const next = applyPlayback(
+      first,
+      { ...sample, lyrics_revision: "2", lyrics: updated },
+      1500,
+    );
+    expect(next?.lyrics).toBe(updated);
+    expect(next?.lyricsRevision).toBe("2");
   });
 
-  it("a poll that changes nothing redraws nothing", () => {
-    stage.apply(track("7", "Song A"), 1000);
-    expect(stage.apply(track("7", "Song A"), 1500)).toEqual([]);
+  it("drops the previous song’s lyrics and clock on a new attempt", () => {
+    const first = applyPlayback(
+      null,
+      { ...sample, play_id: "9007199254740992", lyrics },
+      1000,
+    );
+    const next = applyPlayback(
+      first,
+      { ...sample, play_id: "9007199254740993" },
+      2000,
+    );
+    expect(next?.playID).toBe("9007199254740993");
+    expect(next?.position).toBe(0);
+    expect(next?.lyrics).toBeNull();
+    expect(next?.lyricsRevision).toBeNull();
   });
 
-  it("a manual lyric cursor moves without relaying out", () => {
-    stage.apply(track("7", "Song A", { cursor: 0, cursor_revision: "1" }), 1000);
-    const dirty = stage.apply(track("7", "Song A", { cursor: 1, cursor_revision: "2" }), 1500);
-    expect(dirty).toEqual([]);
-    expect(stage.cursor).toBe(1);
+  it("clears playback on idle and accepts the lyrics on the next track", () => {
+    const first = applyPlayback(null, { ...sample, lyrics }, 1000);
+    const idle = applyPlayback(
+      first,
+      { ...sample, idle: { join_url: "", qr: "" } },
+      1500,
+    );
+    expect(idle).toBeNull();
+    expect(applyPlayback(idle, { ...sample, lyrics }, 2000)?.lyrics).toBe(
+      lyrics,
+    );
   });
 
-  it("new lyrics for the same song relayout the track", () => {
-    stage.apply(track("7", "Song A"), 1000);
-    const next: StagePayload = {
-      ...track("7", "Song A", { lyrics_revision: "2" }),
-      lyrics: { lines: [{ start: 1, end: 2, text: "hi" }], status: "synced" },
+  it("ignores small poll jitter but follows a seek on the same attempt", () => {
+    const first = applyPlayback(null, { ...sample, position: 30 }, 1000)!;
+    expect(positionAt(first, 3000)).toBe(32);
+    const jitter = applyPlayback(first, { ...sample, position: 31 }, 3000)!;
+    expect(positionAt(jitter, 3000)).toBe(32);
+    const seek = applyPlayback(jitter, { ...sample, position: 20 }, 4000)!;
+    expect(positionAt(seek, 4000)).toBe(20);
+  });
+
+  it("does not rewind a pushed clock when a delayed snapshot supplies new lyrics", () => {
+    const initial = applyPlayback(null, { ...sample, lyrics }, 1000)!;
+    const push = {
+      revision: "4",
+      play_id: "7",
+      available: true,
+      playing: false,
+      position: 21,
+      sampled_at: 20,
     };
-    expect(stage.apply(next, 1500)).toEqual(["lyrics"]);
-    expect(stage.lyrics?.lines?.length).toBe(1);
+    const pushed = applyStagePlayback(initial, push, 1200)!;
+    expect(applyStagePlayback(pushed, { ...push, play_id: "8" }, 1300)).toBe(pushed);
+    expect(applyStagePlayback(pushed, { ...push, position: 0, sampled_at: 19 }, 1300)).toBe(pushed);
+
+    const lyrics2: Payload = { status: "plain_only", plain: "new words" };
+    const delayed = applyPlayback(
+      pushed,
+      { ...sample, sampled_at: 19, lyrics_revision: "2", lyrics: lyrics2 },
+      1500,
+    )!;
+    expect(delayed.lyrics).toBe(lyrics2);
+    expect(delayed.playing).toBe(false);
+    expect(positionAt(delayed, 5000)).toBe(21);
   });
 
-  it("a retry of the same song drops the previous lyrics", () => {
-    stage.apply(track("7", "Song A"), 1000);
-    const retry = payload({ play_id: "8", track: songTrack("Song A") });
-    expect(stage.apply(retry, 1500)).toEqual(["song", "lyrics"]);
-    expect(stage.lyrics).toBeNull();
-  });
-
-  it("a new attempt never keeps the old lines when revisions coincide", () => {
-    stage.apply(track("7", "Song A", { lyrics_revision: "4" }), 1000);
-    // A different song can carry the same per-entry lyric revision; omitting the
-    // payload must still clear the previous lines rather than show them.
-    const next = payload({ play_id: "8", track: songTrack("Song B"), lyrics_revision: "4" });
-    expect(stage.apply(next, 1500)).toEqual(["song", "lyrics"]);
-    expect(stage.lyrics).toBeNull();
-    expect(stage.lyricsRevision).toBeNull();
-  });
-
-  it("an older revision is ignored", () => {
-    const first = track("7", "Song A");
-    stage.apply(first, 1000);
-    const older = String(BigInt(first.revision) - 1n);
-    expect(stage.apply({ ...first, revision: older }, 1500)).toBeNull();
-  });
-
-  it("a fresher sample at the same revision still moves the clock", () => {
-    stage.apply(track("7", "Song A", { position: 10, playing: true }), 10000);
-    const same = track("7", "Song A", { position: 12, playing: true });
-    same.revision = String(revision);
-    expect(stage.apply(same, 12000)).toEqual([]);
-    expect(stage.position(12000)).toBe(12);
-  });
-
-  it("opaque ids past the safe integer range stay distinct", () => {
-    const first = track("9007199254740993", "Song A");
-    stage.apply(first, 1000);
-    const second = payload({ play_id: "9007199254740992", track: songTrack("Song A") });
-    expect(stage.apply(second, 1500)).toEqual(["song", "lyrics"]);
-    expect(stage.trackPlayID).toBe("9007199254740992");
-  });
-
-  it("idle redraws only when its queue or invite changes", () => {
-    const idle = { join_url: "http://x/join/abc", qr: "" };
-    expect(stage.apply(payload({ idle, queue: [] }), 1000)).toEqual(["idle"]);
-    expect(stage.apply(payload({ idle, queue: [] }), 1500)).toEqual([]);
-    const queued: StageQueue = {
-      name: "",
-      title: "A",
-      artist: "",
-      cover_url: "",
-      boosted: false,
-      current: false,
+  it("freezes the current position when the stream reports an unavailable sample", () => {
+    const initial = applyPlayback(null, { ...sample, position: 10 }, 1000);
+    const unavailable = applyStagePlayback(initial, {
+      revision: "4",
+      play_id: "7",
+      available: false,
+      playing: false,
       position: 0,
-    };
-    expect(stage.apply(payload({ idle, queue: [queued] }), 2000)).toEqual(["idle"]);
+      sampled_at: 1,
+    }, 2000)!;
+    expect(unavailable.playing).toBe(false);
+    expect(positionAt(unavailable, 5000)).toBe(11);
   });
 
-  it("the same idle screen after a song replaces the song", () => {
-    const idle = { join_url: "http://x/join/abc", qr: "" };
-    stage.apply(payload({ idle, queue: [] }), 1000);
-    stage.apply(track("7", "Song A"), 1500);
-    // The last song ended back on the join screen the stage started on: the
-    // unchanged invite must still clear the song.
-    expect(stage.apply(payload({ idle, queue: [] }), 2000)).toEqual(["idle"]);
-    expect(stage.mode).toBe("idle");
-  });
-
-  it("a song after idle counts as new", () => {
-    stage.apply(track("7", "Song A"), 1000);
-    stage.apply(payload({ idle: { join_url: "http://x", qr: "" }, queue: [] }), 1500);
-    expect(stage.apply(track("7", "Song A"), 2000)).toEqual(["song", "lyrics"]);
-  });
-
-  it("the clock ignores poll jitter and follows a seek", () => {
-    stage.apply(track("7", "Song A", { position: 30, playing: true }), 10000);
-    expect(stage.position(10000)).toBe(30);
-    expect(stage.position(12000)).toBe(32);
-    stage.apply(track("7", "Song A", { position: 31, playing: true }), 12000);
-    expect(stage.position(12000)).toBe(32);
-    stage.apply(track("7", "Song A", { position: 90, playing: true }), 13000);
-    expect(stage.position(13000)).toBe(90);
+  it("holds the clock when paused and caps it at the track length", () => {
+    const paused = applyPlayback(
+      null,
+      { ...sample, position: 20, playing: false },
+      1000,
+    )!;
+    expect(positionAt(paused, 3000)).toBe(20);
+    const ending = applyPlayback(null, { ...sample, position: 179 }, 1000)!;
+    expect(positionAt(ending, 3000)).toBe(180);
   });
 });

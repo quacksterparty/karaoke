@@ -156,7 +156,11 @@ func (s *Store) Remove(ctx context.Context, partyID, entryID, guestID int64, hos
 
 // Queue lists the current entry first, then waiting entries in play order.
 func (s *Store) Queue(ctx context.Context, partyID int64) ([]*Entry, error) {
-	rows, err := s.q.Queue(ctx, partyID)
+	return readQueue(ctx, s.q, partyID)
+}
+
+func readQueue(ctx context.Context, q *partydb.Queries, partyID int64) ([]*Entry, error) {
+	rows, err := q.Queue(ctx, partyID)
 	if err != nil {
 		return nil, err
 	}

@@ -39,8 +39,9 @@ func main() {
 	defer stop()
 
 	cfg := web.Config{
-		PublicURL:  env("PUBLIC_URL", "http://localhost:8080"),
-		HostSecret: os.Getenv("HOST_SECRET"),
+		PublicURL:         env("PUBLIC_URL", "http://localhost:8080"),
+		HostSecret:        os.Getenv("HOST_SECRET"),
+		AllowInsecureHTTP: os.Getenv("ALLOW_INSECURE_HTTP") == "1",
 	}
 	backend, err := selectBackend(ctx, store)
 	if err != nil {

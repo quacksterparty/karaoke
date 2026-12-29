@@ -25,11 +25,16 @@ type joinResult struct {
 	Token   string
 }
 
+// joinsPerMinute is per address, and a whole party can share one: guests behind
+// a reverse proxy or one home router look like a single client. It only stops a
+// flood; a 128-bit invite needs no guard against guessing.
+const joinsPerMinute = 100
+
 // joinGuest is the one join path behind /join/{invite} and
 // /api/v1/invites/{invite}/join: same budget, invite lookup, reuse and name
 // rules. The caller sets the cookie and picks its own success shape.
 func (s *Server) joinGuest(r *http.Request, invite, name string) (joinResult, *entryRefusal, error) {
-	if !s.limiter.allow("join:"+s.clientIP(r), 10, time.Minute) {
+	if !s.limiter.allow("join:"+s.clientIP(r), joinsPerMinute, time.Minute) {
 		return joinResult{}, &entryRefusal{
 			http.StatusTooManyRequests, "rate_limited", "Too many attempts. Wait a minute and try again.",
 		}, nil

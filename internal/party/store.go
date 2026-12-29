@@ -230,8 +230,70 @@ func partyByID(ctx context.Context, q *partydb.Queries, id int64) (*Party, error
 	return &p, nil
 }
 
+// RoomSnapshot is one revision of the party and its queue. A nil Party is idle.
+type RoomSnapshot struct {
+	Revision int64
+	Party    *Party
+	Queue    []*Entry
+	Current  *Entry
+	Guest    *Guest
+}
+
+// ReadRoom keeps the revision and the rows it describes in the same SQLite transaction.
+// The optional session binds a guest snapshot to its party, even if a new party
+// started after the cookie was checked.
+func (s *Store) ReadRoom(ctx context.Context, session *Session) (RoomSnapshot, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return RoomSnapshot{}, err
+	}
+	defer tx.Rollback()
+	q := s.q.WithTx(tx)
+
+	p, err := currentParty(ctx, q)
+	if errors.Is(err, ErrNoParty) && session == nil {
+		revision, err := q.Revision(ctx)
+		return RoomSnapshot{Revision: revision}, err
+	}
+	if err != nil {
+		return RoomSnapshot{}, err
+	}
+	room := RoomSnapshot{Revision: p.Revision, Party: p}
+	if session != nil {
+		if session.PartyID != p.ID {
+			return RoomSnapshot{}, ErrNoParty
+		}
+		room.Guest, err = guestByID(ctx, q, session.GuestID)
+		if errors.Is(err, ErrGuestNotFound) {
+			return RoomSnapshot{}, ErrNoParty
+		}
+		if err != nil {
+			return RoomSnapshot{}, err
+		}
+		if room.Guest.PartyID != p.ID {
+			return RoomSnapshot{}, ErrNoParty
+		}
+	}
+
+	room.Queue, err = readQueue(ctx, q, p.ID)
+	if err != nil {
+		return RoomSnapshot{}, err
+	}
+	for _, entry := range room.Queue {
+		if entry.State == EntryCurrent {
+			room.Current = entry
+			break
+		}
+	}
+	return room, nil
+}
+
 func (s *Store) Party(ctx context.Context) (*Party, error) {
-	row, err := s.q.CurrentParty(ctx)
+	return currentParty(ctx, s.q)
+}
+
+func currentParty(ctx context.Context, q *partydb.Queries) (*Party, error) {
+	row, err := q.CurrentParty(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoParty
 	}
@@ -297,7 +359,12 @@ func (s *Store) Change(ctx context.Context) Change {
 	if err != nil {
 		return Change{Revision: s.Revision(ctx)}
 	}
-	return Change{Revision: p.Revision, PlayID: p.ActivePlay}
+	return Change{
+		Revision: p.Revision,
+		PartyID:  p.ID,
+		PlayID:   p.ActivePlay,
+		HasTrack: p.CurrentEntry.Valid,
+	}
 }
 
 // publish wakes every open stream after a committed mutation.
@@ -373,7 +440,11 @@ func (s *Store) LookupSession(ctx context.Context, tok string) (*Session, bool) 
 }
 
 func (s *Store) GuestByID(ctx context.Context, id int64) (*Guest, error) {
-	row, err := s.q.GuestByID(ctx, id)
+	return guestByID(ctx, s.q, id)
+}
+
+func guestByID(ctx context.Context, q *partydb.Queries, id int64) (*Guest, error) {
+	row, err := q.GuestByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrGuestNotFound
 	}

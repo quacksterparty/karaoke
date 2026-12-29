@@ -1,26 +1,18 @@
-<!--
-  The guest room at /room: one revision-guarded snapshot, the typed room
-  client and the /api/v1/events stream. Phone lyrics render from the same
-  snapshot.
--->
 <script lang="ts">
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { ApiError, addRequest, boostRequest, getRoomState, pasteLyrics, stepLyricLine } from "../lib/api";
+  import { ApiError, addRequest, boostRequest, describeApiError, getRoomState } from "../lib/api";
   import type { QueueEntry, RoomState, SearchResult } from "../lib/api-types";
   import { createFeed, type SnapshotFeed } from "../lib/feed";
-  import { subscribe } from "../lib/live";
   import PhoneLyrics from "../phone-lyrics/PhoneLyrics.svelte";
   import Brand from "../ui/Brand.svelte";
   import Button from "../ui/Button.svelte";
   import Page from "../ui/Page.svelte";
   import QueueRow from "../ui/QueueRow.svelte";
   import ToastStack from "../ui/ToastStack.svelte";
-  import { nagKey, nagVisible, type PasteTarget, type WriteResult } from "../phone-lyrics/lyrics";
+  import { nagKey, nagVisible, type PasteTarget } from "../phone-lyrics/lyrics";
   import SongSearch from "./SongSearch.svelte";
 
-  // The push fallback, so a blocked stream still converges.
-  const fallbackMs = 12_000;
   // Spotlit queue rows settle back after this long.
   const spotMs = 2400;
   // The missing-lyrics nag is remembered against the exact songs it named.
@@ -47,7 +39,6 @@
 
   // Handles and counters stay plain: only what renders is reactive.
   let feed: SnapshotFeed<RoomState> | null = null;
-  let stopLive: (() => void) | null = null;
   let spotTimer: ReturnType<typeof setTimeout> | undefined;
 
   function storedNag(): string {
@@ -58,18 +49,9 @@
     }
   }
 
-  function describe(err: unknown): string {
-    // Server refusals already carry the sentence to show.
-    return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
-  }
+  function handleSessionLoss(err: unknown): boolean {
+    if (!(err instanceof ApiError) || err.status !== 401) return false;
 
-  function isEnded(err: unknown): boolean {
-    return err instanceof ApiError && err.status === 401;
-  }
-
-  function endRoom(err: unknown): void {
-    stopLive?.();
-    stopLive = null;
     feed?.stop();
     snapshot = null;
     boosting.clear();
@@ -78,42 +60,8 @@
     clearTimeout(spotTimer);
     ended = true;
     loading = false;
-    failure = describe(err);
-  }
-
-  // savePaste writes for exactly the named entry. Go decides who may; a
-  // refusal keeps the dialog and its draft, and nothing is retried.
-  async function savePaste(target: PasteTarget, text: string): Promise<WriteResult> {
-    try {
-      await pasteLyrics(target.entryID, text);
-      const message = `Lyrics saved for ${target.title}.`;
-      toasts?.show(message);
-      // The acting page refreshes now, with or without a push.
-      void feed?.refresh();
-      return { ok: true, message };
-    } catch (err) {
-      if (isEnded(err)) {
-        endRoom(err);
-      }
-      return { ok: false, message: describe(err) };
-    }
-  }
-
-  // stepLine moves the line of the attempt on screen. A conflict means this
-  // view is behind, so it resyncs instead of retrying the write.
-  async function stepLine(playID: string, direction: 1 | -1): Promise<WriteResult> {
-    try {
-      await stepLyricLine(playID, direction);
-      void feed?.refresh();
-      return { ok: true, message: direction === 1 ? "Next line." : "Previous line." };
-    } catch (err) {
-      if (isEnded(err)) {
-        endRoom(err);
-        return { ok: false, message: describe(err) };
-      }
-      void feed?.refresh();
-      return { ok: false, message: describe(err) };
-    }
+    failure = describeApiError(err);
+    return true;
   }
 
   function dismissNag(): void {
@@ -142,29 +90,15 @@
     }, spotMs);
   }
 
-  // ensureLive subscribes once, from the first accepted revision. Later pushes
-  // only wake a coalesced refetch; the stream never edits the queue itself.
-  function ensureLive(revision: string): void {
-    if (stopLive !== null || ended) {
-      return;
-    }
-    stopLive = subscribe("room", revision, () => void feed?.refresh());
-  }
-
   function accept(value: RoomState): void {
     snapshot = value;
-    ended = false;
     loading = false;
     failure = "";
-    ensureLive(value.revision);
   }
 
   function fail(err: unknown): void {
-    if (isEnded(err)) {
-      endRoom(err);
-      return;
-    }
-    failure = describe(err);
+    if (handleSessionLoss(err)) return;
+    failure = describeApiError(err);
     loading = false;
   }
 
@@ -179,22 +113,14 @@
       await feed?.refresh();
       return true;
     } catch (err) {
-      if (isEnded(err)) {
-        endRoom(err);
-        return false;
-      }
-      failure = describe(err);
+      if (!handleSessionLoss(err)) failure = describeApiError(err);
       return false;
     }
   }
 
   // A transient search failure is a toast; an ended session still ends the page.
   function searchFailure(err: unknown): void {
-    if (isEnded(err)) {
-      endRoom(err);
-      return;
-    }
-    toasts?.show(describe(err), true);
+    if (!handleSessionLoss(err)) toasts?.show(describeApiError(err), true);
   }
 
   async function boost(row: QueueEntry): Promise<void> {
@@ -208,11 +134,8 @@
       feed?.accept(await boostRequest(row.entry_id));
       toasts?.show("Your song moved to the front of the queue.");
     } catch (err) {
-      if (isEnded(err)) {
-        endRoom(err);
-        return;
-      }
-      toasts?.show(describe(err), true);
+      if (handleSessionLoss(err)) return;
+      toasts?.show(describeApiError(err), true);
       await feed?.refresh(); // the refusal may mean this guest spent the boost
     } finally {
       boosting.delete(row.entry_id);
@@ -220,18 +143,15 @@
   }
 
   onMount(() => {
-    feed = createFeed<RoomState>({
-      load: (signal) => getRoomState(signal),
-      revision: (state) => BigInt(state.revision),
+    feed = createFeed({
+      kind: "room",
+      load: getRoomState,
       accept,
       fail,
-      intervalMs: fallbackMs,
     });
     void feed.refresh();
     return () => {
       clearTimeout(spotTimer);
-      stopLive?.();
-      stopLive = null;
       feed?.stop();
     };
   });
@@ -284,10 +204,11 @@
     <PhoneLyrics
       {now}
       target={pasteTarget}
-      savePaste={savePaste}
-      stepLine={stepLine}
       openPaste={(target) => (pasteTarget = target)}
       closePaste={() => (pasteTarget = null)}
+      refresh={() => feed?.refresh()}
+      {handleSessionLoss}
+      notify={(message) => toasts?.show(message)}
     />
 
     <SongSearch onAdd={add} onFailure={searchFailure} />

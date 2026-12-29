@@ -10,6 +10,8 @@ import type {
   LyricLineRequest,
   NowLyrics,
   NowPlaying,
+  OutputChoice,
+  OutputSelectRequest,
   OutputsResponse,
   PasteLyricsRequest,
   QueueEntry,
@@ -46,7 +48,23 @@ export class ApiError extends Error {
   }
 }
 
+export function describeApiError(err: unknown): string {
+  return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
+}
+
 type Parser<T> = (value: unknown) => T | null;
+
+function parseList<T>(value: unknown, parse: Parser<T>): T[] | null {
+  if (!Array.isArray(value)) return null;
+
+  const items: T[] = [];
+  for (const raw of value) {
+    const item = parse(raw);
+    if (item === null) return null;
+    items.push(item);
+  }
+  return items;
+}
 
 const BAD_RESPONSE = "The server sent an unexpected response.";
 
@@ -101,20 +119,12 @@ function parseSearchResult(value: unknown): SearchResult | null {
   return { provider, track_id, title, artist, album, duration_ms, cover_url };
 }
 
-// Results are narrowed one by one: an array of anything is not a search page.
 function parseSearchResponse(value: unknown): SearchResponse | null {
-  if (!isRecord(value) || typeof value.query !== "string" || !isCount(value.next_show) || !Array.isArray(value.results)) {
+  if (!isRecord(value) || typeof value.query !== "string" || !isCount(value.next_show)) {
     return null;
   }
-  const results: SearchResult[] = [];
-  for (const hit of value.results) {
-    const parsed = parseSearchResult(hit);
-    if (parsed === null) {
-      return null;
-    }
-    results.push(parsed);
-  }
-  return { query: value.query, results, next_show: value.next_show };
+  const results = parseList(value.results, parseSearchResult);
+  return results === null ? null : { query: value.query, results, next_show: value.next_show };
 }
 
 function parseQueueEntry(value: unknown): QueueEntry | null {
@@ -161,24 +171,10 @@ function parseNowLyrics(value: unknown): NowLyrics | null {
   if (!isCount(value.cursor) || typeof value.can_edit !== "boolean") {
     return null;
   }
-  if (!Array.isArray(value.lines) || !Array.isArray(value.plain)) {
-    return null;
-  }
-  const lines: LyricLine[] = [];
-  for (const line of value.lines) {
-    const parsed = parseLyricLine(line);
-    if (parsed === null) {
-      return null;
-    }
-    lines.push(parsed);
-  }
-  const plain: string[] = [];
-  for (const line of value.plain) {
-    if (typeof line !== "string") {
-      return null;
-    }
-    plain.push(line);
-  }
+  const lines = parseList(value.lines, parseLyricLine);
+  const plain = parseList(value.plain, (line) => typeof line === "string" ? line : null);
+  if (lines === null || plain === null) return null;
+
   return { status: value.status, lines, plain, cursor: value.cursor, credit: value.credit, can_edit: value.can_edit };
 }
 
@@ -230,24 +226,11 @@ function parseRoomState(value: unknown): RoomState | null {
   if (!isRecord(value) || !isDecimal(value.revision) || typeof value.name !== "string" || !isPartyState(value.state)) {
     return null;
   }
-  if (typeof value.boost_spent !== "boolean" || !Array.isArray(value.queue) || !Array.isArray(value.missing_lyrics)) {
-    return null;
-  }
-  const queue: QueueEntry[] = [];
-  for (const row of value.queue) {
-    const parsed = parseQueueEntry(row);
-    if (parsed === null) {
-      return null;
-    }
-    queue.push(parsed);
-  }
-  const missing: string[] = [];
-  for (const id of value.missing_lyrics) {
-    if (!isDecimal(id)) {
-      return null;
-    }
-    missing.push(id);
-  }
+  if (typeof value.boost_spent !== "boolean") return null;
+  const queue = parseList(value.queue, parseQueueEntry);
+  const missing = parseList(value.missing_lyrics, (id) => isDecimal(id) ? id : null);
+  if (queue === null || missing === null) return null;
+
   const state: RoomState = {
     revision: value.revision,
     name: value.name,
@@ -292,18 +275,23 @@ function parseInviteResponse(value: unknown): InviteResponse | null {
   return { joined: value.joined, name: value.name };
 }
 
-function parseOutputChoices(value: unknown): OutputsResponse | null {
-  if (!isRecord(value) || typeof value.current_id !== "string" || !Array.isArray(value.outputs)) {
+function parseOutputChoice(value: unknown): OutputChoice | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.label !== "string" ||
+    typeof value.selected !== "boolean"
+  ) {
     return null;
   }
-  const outputs: OutputsResponse["outputs"] = [];
-  for (const row of value.outputs) {
-    if (!isRecord(row) || typeof row.id !== "string" || typeof row.label !== "string" || typeof row.selected !== "boolean") {
-      return null;
-    }
-    outputs.push({ id: row.id, label: row.label, selected: row.selected });
-  }
-  return { current_id: value.current_id, outputs };
+  return { id: value.id, label: value.label, selected: value.selected };
+}
+
+function parseOutputChoices(value: unknown): OutputsResponse | null {
+  if (!isRecord(value) || typeof value.current_id !== "string") return null;
+
+  const outputs = parseList(value.outputs, parseOutputChoice);
+  return outputs === null ? null : { current_id: value.current_id, outputs };
 }
 
 /**
@@ -323,22 +311,16 @@ function parseHostState(value: unknown): HostState | null {
     typeof invite_qr !== "string" ||
     typeof output !== "string" ||
     typeof output_id !== "string" ||
-    typeof output_ready !== "boolean" ||
-    !Array.isArray(value.queue)
+    typeof output_ready !== "boolean"
   ) {
     return null;
   }
   if (value.active ? !isPartyState(state) : state !== "") {
     return null;
   }
-  const queue: QueueEntry[] = [];
-  for (const row of value.queue) {
-    const parsed = parseQueueEntry(row);
-    if (parsed === null) {
-      return null;
-    }
-    queue.push(parsed);
-  }
+  const queue = parseList(value.queue, parseQueueEntry);
+  if (queue === null) return null;
+
   const host: HostState = {
     revision: value.revision,
     active: value.active,
@@ -360,75 +342,74 @@ function parseHostState(value: unknown): HostState | null {
   return host;
 }
 
-async function send(path: string, init: RequestInit): Promise<Response> {
+type RequestOptions = {
+  method?: "GET" | "POST" | "DELETE";
+  signal?: AbortSignal | undefined;
+  body?: object | undefined;
+};
+
+async function readJSON(response: Response): Promise<unknown> {
+  // A proxy can answer with HTML even when the status is 200.
+  if (!response.headers.get("content-type")?.startsWith("application/json")) return null;
+  return response.json().catch(() => null);
+}
+
+async function send(
+  path: string,
+  { method = "GET", signal, body }: RequestOptions = {},
+): Promise<Response> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  const init: RequestInit = { method, headers, credentials: "same-origin" };
+  if (signal) init.signal = signal;
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+
+  let response: Response;
   try {
-    return await fetch(API + path, { ...init, credentials: "same-origin" });
+    response = await fetch(API + path, init);
   } catch (err) {
-    // A cancelled request is not an outage: the caller meant to drop it.
-    if (init.signal?.aborted === true || (isRecord(err) && err.name === "AbortError")) {
+    if (signal?.aborted || (isRecord(err) && err.name === "AbortError")) {
       throw new ApiError(0, "aborted", "The request was cancelled.");
     }
     throw new ApiError(0, "network", "Could not reach the party server.");
   }
-}
 
-// failureOf is the typed refusal of a non-2xx answer; a proxy's HTML page is
-// never mistaken for a server message.
-async function failureOf(response: Response): Promise<ApiError> {
-  const json = (response.headers.get("content-type") ?? "").startsWith("application/json");
-  const body: unknown = json ? await response.json().catch(() => null) : null;
-  const failure = parseErrorBody(body);
-  return new ApiError(response.status, failure?.code ?? "bad_response", failure?.message ?? BAD_RESPONSE);
-}
-
-async function call<T>(path: string, init: RequestInit, parse: Parser<T>): Promise<T> {
-  const response = await send(path, init);
   if (!response.ok) {
-    throw await failureOf(response);
+    const refusal = parseErrorBody(await readJSON(response));
+    throw new ApiError(
+      response.status,
+      refusal?.code ?? "bad_response",
+      refusal?.message ?? BAD_RESPONSE,
+    );
   }
-  const json = (response.headers.get("content-type") ?? "").startsWith("application/json");
-  // A proxy or an outage can answer with HTML; never parse it as a body.
-  const body: unknown = json ? await response.json().catch(() => null) : null;
-  if (!json) {
-    throw new ApiError(response.status, "bad_response", BAD_RESPONSE);
-  }
-  const parsed = parse(body);
+  return response;
+}
+
+async function call<T>(path: string, parse: Parser<T>, options?: RequestOptions): Promise<T> {
+  const response = await send(path, options);
+  const parsed = parse(await readJSON(response));
   if (parsed === null) {
     throw new ApiError(response.status, "bad_response", BAD_RESPONSE);
   }
   return parsed;
 }
 
-// callVoid is a write whose success carries no body: 204 is the accepted answer.
-async function callVoid(path: string, init: RequestInit): Promise<void> {
-  const response = await send(path, init);
-  if (!response.ok) {
-    throw await failureOf(response);
-  }
+async function callVoid(path: string, options: RequestOptions): Promise<void> {
+  await send(path, options);
 }
 
 /** One page of catalog hits; `show` is how many the caller already has. */
 export function searchSongs(query: string, show: number, signal?: AbortSignal): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query, show: String(show) });
-  return call(
-    `/room/search?${params.toString()}`,
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseSearchResponse,
-  );
+  return call(`/room/search?${params.toString()}`, parseSearchResponse, { signal });
 }
 
 /** Queues one catalog track and returns the decimal entry id it was given. */
 export function addRequest(trackID: string): Promise<AddResponse> {
   const body: AddRequest = { track_id: trackID };
-  return call(
-    "/room/requests",
-    {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    },
-    parseAddResponse,
-  );
+  return call("/room/requests", parseAddResponse, { method: "POST", body });
 }
 
 /**
@@ -436,11 +417,7 @@ export function addRequest(trackID: string): Promise<AddResponse> {
  * read the page no longer needs, such as one overtaken by a local write.
  */
 export function getRoomState(signal?: AbortSignal): Promise<RoomState> {
-  return call(
-    "/room/state",
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseRoomState,
-  );
+  return call("/room/state", parseRoomState, { signal });
 }
 
 /**
@@ -451,89 +428,46 @@ export function getRoomState(signal?: AbortSignal): Promise<RoomState> {
 export function boostRequest(entryID: string): Promise<RoomState> {
   return call(
     `/room/requests/${encodeURIComponent(entryID)}/boost`,
-    { method: "POST", headers: { accept: "application/json" } },
     parseRoomState,
+    { method: "POST" },
   );
 }
 
 /** Who this browser is. The host and guest places are reported separately. */
 export function getSession(signal?: AbortSignal): Promise<SessionResponse> {
-  return call(
-    "/session",
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseSessionResponse,
-  );
+  return call("/session", parseSessionResponse, { signal });
 }
 
 /** Whether the invite is current, and whether this browser already joined it. */
 export function getInvite(invite: string, signal?: AbortSignal): Promise<InviteResponse> {
-  return call(
-    `/invites/${encodeURIComponent(invite)}`,
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseInviteResponse,
-  );
+  return call(`/invites/${encodeURIComponent(invite)}`, parseInviteResponse, { signal });
 }
 
 /** Claims a guest name for this invite; the cookie is set by the response. */
 export function joinParty(invite: string, name: string): Promise<SessionResponse> {
   const body: JoinRequest = { name };
-  return call(
-    `/invites/${encodeURIComponent(invite)}/join`,
-    {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    },
-    parseSessionResponse,
-  );
+  return call(`/invites/${encodeURIComponent(invite)}/join`, parseSessionResponse, { method: "POST", body });
 }
 
 /** Signs this browser in as the host; the secret is sent in the body only. */
 export function hostLogin(secret: string): Promise<SessionResponse> {
   const body: HostLoginRequest = { secret };
-  return call(
-    "/host/login",
-    {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    },
-    parseSessionResponse,
-  );
+  return call("/host/login", parseSessionResponse, { method: "POST", body });
 }
 
 /** One host mutation's JSON body, or no body at all. */
-function hostPost(path: string, body?: unknown): Promise<HostState> {
-  return call(
-    path,
-    {
-      method: "POST",
-      headers: {
-        accept: "application/json",
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    },
-    parseHostState,
-  );
+function hostPost(path: string, body?: OutputSelectRequest | SkipRequest): Promise<HostState> {
+  return call(path, parseHostState, { method: "POST", body });
 }
 
 /** The console snapshot at one revision; the signal cancels a read on unmount. */
 export function getHostState(signal?: AbortSignal): Promise<HostState> {
-  return call(
-    "/host/state",
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseHostState,
-  );
+  return call("/host/state", parseHostState, { signal });
 }
 
 /** The player list, fetched separately because listing may call the provider. */
 export function getHostOutputs(signal?: AbortSignal): Promise<OutputsResponse> {
-  return call(
-    "/host/outputs",
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseOutputChoices,
-  );
+  return call("/host/outputs", parseOutputChoices, { signal });
 }
 
 /** Switches the room output by player id, never by its display name. */
@@ -578,8 +512,8 @@ export function endHostParty(): Promise<HostState> {
 export function removeHostEntry(entryID: string): Promise<HostState> {
   return call(
     `/host/requests/${encodeURIComponent(entryID)}`,
-    { method: "DELETE", headers: { accept: "application/json" } },
     parseHostState,
+    { method: "DELETE" },
   );
 }
 
@@ -593,11 +527,7 @@ export function pasteLyrics(entryID: string, text: string): Promise<void> {
     return Promise.reject(new ApiError(0, "entry_gone", "That song already moved on."));
   }
   const body: PasteLyricsRequest = { entry_id: entryID, text };
-  return callVoid("/lyrics/paste", {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return callVoid("/lyrics/paste", { method: "POST", body });
 }
 
 /**
@@ -610,11 +540,7 @@ export function stepLyricLine(playID: string, direction: 1 | -1): Promise<void> 
     return Promise.reject(new ApiError(0, "stale_attempt", "That song already changed. Check the current song, then try again."));
   }
   const body: LyricLineRequest = { play_id: playID, direction };
-  return callVoid("/lyrics/line", {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return callVoid("/lyrics/line", { method: "POST", body });
 }
 
 /**
@@ -624,11 +550,7 @@ export function stepLyricLine(playID: string, direction: 1 | -1): Promise<void> 
  */
 export function getStageState(since: string, play: string, signal?: AbortSignal): Promise<StageState> {
   const params = new URLSearchParams({ since, play });
-  return call(
-    `/stage/state?${params.toString()}`,
-    { method: "GET", headers: { accept: "application/json" }, ...(signal === undefined ? {} : { signal }) },
-    parseStageState,
-  );
+  return call(`/stage/state?${params.toString()}`, parseStageState, { signal });
 }
 
 /**
@@ -638,11 +560,7 @@ export function getStageState(since: string, play: string, signal?: AbortSignal)
  */
 export function saveStageQR(geometry: { x: number; y: number; size: number }): Promise<void> {
   const body: StageQRRequest = { x: geometry.x, y: geometry.y, size: geometry.size };
-  return callVoid("/stage/qr", {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return callVoid("/stage/qr", { method: "POST", body });
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -677,17 +595,8 @@ function parseStageLine(value: unknown): Line | null {
     line.group = value.group;
   }
   if (value.words !== undefined) {
-    if (!Array.isArray(value.words)) {
-      return null;
-    }
-    const words: Word[] = [];
-    for (const raw of value.words) {
-      const word = parseStageWord(raw);
-      if (word === null) {
-        return null;
-      }
-      words.push(word);
-    }
+    const words = parseList(value.words, parseStageWord);
+    if (words === null) return null;
     line.words = words;
   }
   return line;
@@ -700,17 +609,8 @@ function parseStageLyrics(value: unknown): Payload | null {
   }
   const payload: Payload = { status: value.status };
   if (value.lines !== undefined && value.lines !== null) {
-    if (!Array.isArray(value.lines)) {
-      return null;
-    }
-    const lines: Line[] = [];
-    for (const raw of value.lines) {
-      const line = parseStageLine(raw);
-      if (line === null) {
-        return null;
-      }
-      lines.push(line);
-    }
+    const lines = parseList(value.lines, parseStageLine);
+    if (lines === null) return null;
     payload.lines = lines;
   }
   if (value.plain !== undefined && value.plain !== null) {
@@ -804,19 +704,13 @@ function parseStageState(value: unknown): StageState | null {
     !isCount(value.cursor) ||
     !isQrPixels(value.qr_x) ||
     !isQrPixels(value.qr_y) ||
-    !isQrPixels(value.qr_size) ||
-    !Array.isArray(value.queue)
+    !isQrPixels(value.qr_size)
   ) {
     return null;
   }
-  const queue: StageQueue[] = [];
-  for (const row of value.queue) {
-    const parsed = parseStageQueue(row);
-    if (parsed === null) {
-      return null;
-    }
-    queue.push(parsed);
-  }
+  const queue = parseList(value.queue, parseStageQueue);
+  if (queue === null) return null;
+
   const snapshot: StageState = {
     revision,
     play_id,

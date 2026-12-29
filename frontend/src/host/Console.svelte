@@ -1,25 +1,28 @@
-<!--
-  The host console at /host: one revision-guarded snapshot, the typed host
-  client and the host /api/v1/events stream. Sign-in belongs to the entry
-  screen.
--->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ApiError, endHostParty, getHostOutputs, getHostState, isAbortError, pasteLyrics, pauseHost, playHost, removeHostEntry, selectHostOutput, skipHost, startHostParty, stepLyricLine } from "../lib/api";
+  import {
+    describeApiError,
+    endHostParty,
+    getHostOutputs,
+    getHostState,
+    isAbortError,
+    pauseHost,
+    playHost,
+    removeHostEntry,
+    selectHostOutput,
+    skipHost,
+    startHostParty,
+  } from "../lib/api";
   import type { HostState, OutputsResponse } from "../lib/api-types";
   import { createFeed, type SnapshotFeed } from "../lib/feed";
-  import { subscribe } from "../lib/live";
   import PhoneLyrics from "../phone-lyrics/PhoneLyrics.svelte";
   import Brand from "../ui/Brand.svelte";
   import Button from "../ui/Button.svelte";
   import Page from "../ui/Page.svelte";
   import QueueRow from "../ui/QueueRow.svelte";
   import ToastStack from "../ui/ToastStack.svelte";
-  import type { PasteTarget, WriteResult } from "../phone-lyrics/lyrics";
+  import type { PasteTarget } from "../phone-lyrics/lyrics";
   import { partyLabel, sessionLost, shownAttempt, startBlocked } from "./host";
-
-  // The push fallback, so a blocked stream still converges.
-  const fallbackMs = 12_000;
 
   let snapshot = $state.raw<HostState | null>(null);
   let choices = $state.raw<OutputsResponse | null>(null);
@@ -41,44 +44,30 @@
 
   // Handles stay plain: only what renders is reactive.
   let feed: SnapshotFeed<HostState> | null = null;
-  let stopLive: (() => void) | null = null;
   let choicesAbort: AbortController | null = null;
-
-  function describe(err: unknown): string {
-    // Server refusals already carry the sentence to show.
-    return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
-  }
-
-  // ensureLive subscribes once, from the first accepted revision. Later pushes
-  // only wake a coalesced refetch; the stream never edits the console itself.
-  function ensureLive(revision: string): void {
-    if (stopLive !== null || signedOut) {
-      return;
-    }
-    stopLive = subscribe("host", revision, () => void feed?.refresh());
-  }
 
   function accept(value: HostState): void {
     snapshot = value;
-    signedOut = false;
     loading = false;
     failure = "";
-    ensureLive(value.revision);
+  }
+
+  function handleSessionLoss(err: unknown): boolean {
+    if (!sessionLost(err)) return false;
+
+    signedOut = true;
+    feed?.stop();
+    choicesAbort?.abort();
+    snapshot = null;
+    pasteTarget = null;
+    loading = false;
+    failure = describeApiError(err);
+    return true;
   }
 
   function fail(err: unknown): void {
-    if (sessionLost(err)) {
-      signedOut = true;
-      stopLive?.();
-      stopLive = null;
-      feed?.stop();
-      snapshot = null;
-      pasteTarget = null;
-      loading = false;
-      failure = describe(err);
-      return;
-    }
-    failure = describe(err);
+    if (handleSessionLoss(err)) return;
+    failure = describeApiError(err);
     loading = false;
   }
 
@@ -91,14 +80,15 @@
     choicesBusy = true;
     choicesFailure = "";
     try {
-      choices = await getHostOutputs(controller.signal);
+      const outputs = await getHostOutputs(controller.signal);
+      if (!controller.signal.aborted) choices = outputs;
     } catch (err) {
-      if (isAbortError(err)) {
+      if (controller.signal.aborted || isAbortError(err)) {
         return; // a newer listing or the route leaving owns the result
       }
       if (!sessionLost(err)) {
         choices = null;
-        choicesFailure = describe(err);
+        choicesFailure = describeApiError(err);
       }
     } finally {
       if (choicesAbort === controller) {
@@ -118,11 +108,8 @@
       feed?.accept(await action());
       toasts?.show(done);
     } catch (err) {
-      if (sessionLost(err)) {
-        fail(err);
-        return;
-      }
-      toasts?.show(describe(err), true);
+      if (handleSessionLoss(err)) return;
+      toasts?.show(describeApiError(err), true);
       // A conflict means this view is behind: resync before the next action.
       await feed?.refresh();
     } finally {
@@ -141,49 +128,11 @@
       toasts?.show("Room output changed.");
       await loadOutputs();
     } catch (err) {
-      if (sessionLost(err)) {
-        fail(err);
-        return;
-      }
-      toasts?.show(describe(err), true);
+      if (handleSessionLoss(err)) return;
+      toasts?.show(describeApiError(err), true);
       await feed?.refresh();
     } finally {
       busy = "";
-    }
-  }
-
-  // savePaste writes for exactly the named entry; the host may paste for any
-  // queued song. A refusal keeps the dialog and its draft, and is not retried.
-  async function savePaste(target: PasteTarget, text: string): Promise<WriteResult> {
-    try {
-      await pasteLyrics(target.entryID, text);
-      const message = `Lyrics saved for ${target.title}.`;
-      toasts?.show(message);
-      // The acting page refreshes now, with or without a push.
-      void feed?.refresh();
-      return { ok: true, message };
-    } catch (err) {
-      if (sessionLost(err)) {
-        fail(err);
-      }
-      return { ok: false, message: describe(err) };
-    }
-  }
-
-  // stepLine moves the line of the attempt on screen and resyncs on a conflict
-  // instead of retrying the write.
-  async function stepLine(playID: string, direction: 1 | -1): Promise<WriteResult> {
-    try {
-      await stepLyricLine(playID, direction);
-      void feed?.refresh();
-      return { ok: true, message: direction === 1 ? "Next line." : "Previous line." };
-    } catch (err) {
-      if (sessionLost(err)) {
-        fail(err);
-        return { ok: false, message: describe(err) };
-      }
-      void feed?.refresh();
-      return { ok: false, message: describe(err) };
     }
   }
 
@@ -207,19 +156,16 @@
   }
 
   onMount(() => {
-    feed = createFeed<HostState>({
-      load: (signal) => getHostState(signal),
-      revision: (state) => BigInt(state.revision),
+    feed = createFeed({
+      kind: "host",
+      load: getHostState,
       accept,
       fail,
-      intervalMs: fallbackMs,
     });
     void feed.refresh();
     void loadOutputs();
     return () => {
       choicesAbort?.abort();
-      stopLive?.();
-      stopLive = null;
       feed?.stop();
     };
   });
@@ -316,10 +262,11 @@
     <PhoneLyrics
       now={now ?? null}
       target={pasteTarget}
-      savePaste={savePaste}
-      stepLine={stepLine}
       openPaste={(target) => (pasteTarget = target)}
       closePaste={() => (pasteTarget = null)}
+      refresh={() => feed?.refresh()}
+      {handleSessionLoss}
+      notify={(message) => toasts?.show(message)}
     />
 
     <section class="card controls">

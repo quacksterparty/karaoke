@@ -12,14 +12,13 @@ import (
 
 // Target is Quackster's fixed Music Assistant queue, exposed as a party.Target.
 //
-// MA reports a natural end only as `ended=true`, which lands several seconds
-// after the audio stops, and reports a paused queue as state=idle. So this
-// adapter predicts the end from its own sample of the position and treats
-// `ended` as confirmation, never as the trigger.
+// The HTTP poll refreshes the display cache and detects the natural end.
+// It keeps the one-second lead because MA's ended flag can arrive late.
 type Target struct {
-	c      *Client
-	events chan party.Event
-	stop   chan struct{}
+	c       *Client
+	events  chan party.Event
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
 
 	mu  sync.Mutex
 	cur *attemptState
@@ -27,11 +26,11 @@ type Target struct {
 
 type attemptState struct {
 	attempt party.Attempt
-	// itemID is the MA queue item our play_media created. MA may rewrite the
-	// item's URI (provider mapping, library item), so the queue item id is the
-	// verified correlation, not the URI we asked for.
+	// MA can rewrite the URI, so queue item ID is the verified correlation.
 	itemID string
 	ended  bool
+
+	playback playbackSample
 }
 
 // Predicted ends fire slightly before the reported position reaches the
@@ -44,21 +43,16 @@ const endLead = 1 * time.Second
 const startWait = 15 * time.Second
 
 func NewTarget(c *Client) *Target {
-	t := &Target{c: c, events: make(chan party.Event, 8), stop: make(chan struct{})}
-	go t.poll()
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &Target{c: c, events: make(chan party.Event, 8), cancel: cancel}
+	t.workers.Go(func() { t.poll(ctx) })
 	return t
 }
 
-// Close stops sampling this target. Used when the host picks another output
-// between parties.
+// Close stops the HTTP sampler for this output.
 func (t *Target) Close() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	select {
-	case <-t.stop:
-	default:
-		close(t.stop)
-	}
+	t.cancel()
+	t.workers.Wait()
 }
 
 func (t *Target) Events() <-chan party.Event { return t.events }
@@ -75,23 +69,21 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 	}
 	// The queue item our play_media created is the only proof MA took the
 	// track: the previous item must not be mistaken for it.
-	itemID, err := t.waitFor(ctx, "take the track", func(q *playerQueue) (string, bool) {
-		if cur := q.CurrentItem; cur != nil && cur.QueueItemID != "" && cur.QueueItemID != previous {
-			return cur.QueueItemID, true
-		}
-		return "", false
+	taken, err := t.waitFor(ctx, "take the track", func(q *playerQueue) bool {
+		cur := q.CurrentItem
+		return cur != nil && cur.QueueItemID != "" && cur.QueueItemID != previous
 	})
 	if err != nil {
 		return err
 	}
-	if _, err := t.waitFor(ctx, "start playback", func(q *playerQueue) (string, bool) {
-		return itemID, q.onItem(itemID) && (q.State == "playing" || q.Ended)
-	}); err != nil {
+	itemID := taken.CurrentItem.QueueItemID
+	started, err := t.waitFor(ctx, "start playback", func(q *playerQueue) bool {
+		return q.onItem(itemID) && (q.State == "playing" || q.Ended)
+	})
+	if err != nil {
 		return err
 	}
-	t.mu.Lock()
-	t.cur = &attemptState{attempt: a, itemID: itemID}
-	t.mu.Unlock()
+	t.track(a, itemID, started)
 	slog.Info("music: attempt started", "party_id", a.PartyID, "play_id", a.PlayID,
 		"track", a.TrackID, "queue_item", itemID)
 	return nil
@@ -100,24 +92,28 @@ func (t *Target) Play(ctx context.Context, a party.Attempt) error {
 // waitFor polls the queue until cond accepts it, or the start gate expires.
 // The gate is generous because the sendspin web player needs ~8 s to reach
 // state=playing.
-func (t *Target) waitFor(ctx context.Context, what string, cond func(*playerQueue) (string, bool)) (string, error) {
+func (t *Target) waitFor(
+	ctx context.Context,
+	what string,
+	cond func(*playerQueue) bool,
+) (*playerQueue, error) {
 	deadline := time.Now().Add(startWait)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		q, err := t.c.queue(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		if v, ok := cond(q); ok {
-			return v, nil
+		if cond(q) {
+			return q, nil
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("music assistant did not %s", what)
+			return nil, fmt.Errorf("music assistant did not %s", what)
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return nil, ctx.Err()
 		case <-tick.C:
 		}
 	}
@@ -168,10 +164,14 @@ func (t *Target) Snapshot(ctx context.Context, a party.Attempt) (party.Snapshot,
 	if err != nil || !q.onItem(itemID) {
 		return party.Snapshot{}, false
 	}
+	return queueSnapshot(q), true
+}
+
+func queueSnapshot(q *playerQueue) party.Snapshot {
 	return party.Snapshot{
 		Playing:  q.State == "playing",
 		Position: time.Duration(q.ElapsedTime * float64(time.Second)),
-	}, true
+	}
 }
 
 // ItemID is the MA queue item captured for the attempt, or "" if this target
@@ -186,25 +186,26 @@ func (t *Target) Adopt(ctx context.Context, a party.Attempt, itemID string) (par
 	if itemID == "" {
 		return party.Snapshot{}, false
 	}
-	t.mu.Lock()
-	t.cur = &attemptState{attempt: a, itemID: itemID}
-	t.mu.Unlock()
-	snap, ok := t.Snapshot(ctx, a)
-	if !ok {
-		t.mu.Lock()
-		if t.cur != nil && t.cur.attempt.PlayID == a.PlayID {
-			t.cur = nil
-		}
-		t.mu.Unlock()
+	q, err := t.c.queue(ctx)
+	if err != nil || !q.onItem(itemID) {
+		return party.Snapshot{}, false
 	}
-	return snap, ok
+	t.track(a, itemID, q)
+	return queueSnapshot(q), true
 }
 
-// itemFor returns the MA queue item id this target captured for an attempt.
+func (t *Target) track(a party.Attempt, itemID string, q *playerQueue) {
+	cur := &attemptState{attempt: a, itemID: itemID}
+	cur.observePlayback(q, time.Now())
+	t.mu.Lock()
+	t.cur = cur
+	t.mu.Unlock()
+}
+
 func (t *Target) itemFor(a party.Attempt) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.cur != nil && t.cur.attempt.PlayID == a.PlayID && t.cur.attempt.PartyID == a.PartyID {
+	if t.matches(a) {
 		return t.cur.itemID
 	}
 	return ""
@@ -213,54 +214,71 @@ func (t *Target) itemFor(a party.Attempt) string {
 func (t *Target) ours(a party.Attempt) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.matches(a)
+}
+
+// matches is called with mu held.
+func (t *Target) matches(a party.Attempt) bool {
 	return t.cur != nil && t.cur.attempt.PlayID == a.PlayID && t.cur.attempt.PartyID == a.PartyID
 }
 
-func (t *Target) poll() {
+func (t *Target) poll(ctx context.Context) {
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for {
 		select {
-		case <-t.stop:
+		case <-ctx.Done():
 			return
 		case <-tick.C:
+			t.pollPlayback(ctx)
 		}
-		t.mu.Lock()
-		cur := t.cur
+	}
+}
+
+func (t *Target) pollPlayback(ctx context.Context) {
+	t.mu.Lock()
+	cur := t.cur
+	if cur == nil || cur.ended {
 		t.mu.Unlock()
-		if cur == nil || cur.ended {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		q, err := t.c.queue(ctx)
-		cancel()
-		if err != nil {
+		return
+	}
+	t.mu.Unlock()
+
+	read, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	q, err := t.c.queue(read)
+	if err != nil {
+		if ctx.Err() == nil {
 			slog.Warn("music: sampling queue failed", "party_id", cur.attempt.PartyID, "err", err)
-			continue
 		}
-		// Never end an attempt on a queue item that is not ours: an external
-		// source on the same player must not advance Quackster's queue.
-		if !q.onItem(cur.itemID) {
-			continue
-		}
-		predicted := q.State == "playing" && q.nearEnd(cur.attempt.Duration)
-		if !q.Ended && !predicted {
-			continue
-		}
-		t.mu.Lock()
-		if t.cur != cur || cur.ended {
-			t.mu.Unlock()
-			continue
-		}
-		cur.ended = true
+		return
+	}
+
+	t.mu.Lock()
+	if t.cur != cur || cur.ended {
 		t.mu.Unlock()
-		slog.Info("music: attempt ended", "party_id", cur.attempt.PartyID, "play_id", cur.attempt.PlayID,
-			"ended", q.Ended, "predicted", predicted,
-			"elapsed_s", q.ElapsedTime, "duration_s", cur.attempt.Duration.Seconds())
-		select {
-		case <-t.stop:
-			return
-		case t.events <- party.Event{PartyID: cur.attempt.PartyID, PlayID: cur.attempt.PlayID}:
-		}
+		return
+	}
+	cur.observePlayback(q, time.Now())
+
+	predicted := q.State == "playing" && q.nearEnd(cur.attempt.Duration)
+	if !q.onItem(cur.itemID) || (!q.Ended && !predicted) {
+		t.mu.Unlock()
+		return
+	}
+	cur.ended = true
+	t.mu.Unlock()
+
+	slog.Info("music: attempt ended",
+		"party_id", cur.attempt.PartyID,
+		"play_id", cur.attempt.PlayID,
+		"ended", q.Ended,
+		"predicted", predicted,
+		"elapsed_s", q.ElapsedTime,
+		"duration_s", cur.attempt.Duration.Seconds(),
+	)
+	select {
+	case <-ctx.Done():
+	case t.events <- party.Event{PartyID: cur.attempt.PartyID, PlayID: cur.attempt.PlayID}:
 	}
 }

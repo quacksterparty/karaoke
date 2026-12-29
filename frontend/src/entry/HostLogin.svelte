@@ -1,25 +1,16 @@
-<!--
-  The host sign-in form: the secret is posted in a JSON body, Go sets the
-  HttpOnly host cookie, and the host route swaps this form for the console.
-  Reading the session belongs to that route, not here.
--->
 <script lang="ts">
-  import Button from "../ui/Button.svelte";
-  import Brand from "../ui/Brand.svelte";
-  import Page from "../ui/Page.svelte";
+  import { tick } from "svelte";
   import { describeEntryError, hostLogin } from "../lib/api";
+  import Brand from "../ui/Brand.svelte";
+  import Button from "../ui/Button.svelte";
+  import Page from "../ui/Page.svelte";
 
   let { signedIn }: { signedIn: () => void } = $props();
 
   let secret = $state("");
   let busy = $state(false);
   let failure = $state("");
-  let field = $state<HTMLInputElement | null>(null);
-
-  // The browser is already signed in by the time this form mounts.
-  $effect(() => {
-    field?.focus();
-  });
+  let field: HTMLInputElement | undefined;
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
@@ -39,6 +30,7 @@
     } catch (err) {
       failure = describeEntryError(err);
       busy = false;
+      await tick();
       field?.focus();
     }
   }
@@ -61,6 +53,7 @@
       type="password"
       bind:value={secret}
       bind:this={field}
+      {@attach (node) => node.focus()}
       autocomplete="current-password"
       required
       disabled={busy}

@@ -2,11 +2,13 @@ package party
 
 import "sync"
 
-// Change wakes an open stream. It carries no state — clients re-fetch what they
-// show — so no replay buffer is needed and a duplicate is harmless.
+// Change wakes an open stream. Clients re-fetch metadata; the stage uses
+// the attempt identity to sample playback without another store read.
 type Change struct {
 	Revision int64
+	PartyID  int64
 	PlayID   int64
+	HasTrack bool
 }
 
 // Hub fans revision bumps out to the open SSE streams.

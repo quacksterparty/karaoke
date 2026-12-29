@@ -198,6 +198,64 @@ func TestStrangerGetsNoPartyData(t *testing.T) {
 	}
 }
 
+func TestLANHTTPOptIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		origin    string
+		optIn     bool
+		wantError bool
+		secure    bool
+	}{
+		{name: "loopback", origin: "http://127.0.0.1:8080"},
+		{name: "LAN requires opt-in", origin: "http://192.168.1.20:8080", wantError: true},
+		{name: "private LAN", origin: "http://192.168.1.20:8080", optIn: true},
+		{name: "public address refused", origin: "http://1.1.1.1", optIn: true, wantError: true},
+		{name: "other schemes refused", origin: "ftp://localhost", optIn: true, wantError: true},
+		{name: "HTTPS stays secure", origin: "https://karaoke.example", optIn: true, secure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := New(Config{
+				PublicURL:         tc.origin,
+				HostSecret:        "dev",
+				AllowInsecureHTTP: tc.optIn,
+			}, nil, nil, nil, nil)
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("expected an invalid public origin to be rejected")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := server.secure(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				server.setCookie(w, hostCookie, "session")
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			req := httptest.NewRequest(http.MethodPost, tc.origin+"/api/v1/host/login", nil)
+			req.Header.Set("Origin", tc.origin)
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			cookies := res.Result().Cookies()
+			if res.Code != http.StatusNoContent || len(cookies) != 1 {
+				t.Fatalf("same-origin post: status %d, cookies %d", res.Code, len(cookies))
+			}
+			cookie := cookies[0]
+			if cookie.Secure != tc.secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("wrong session protections: %v", cookie)
+			}
+
+			req.Header.Set("Origin", "http://other.example")
+			res = httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != http.StatusForbidden {
+				t.Fatalf("cross-origin response = %d, want 403", res.Code)
+			}
+		})
+	}
+}
+
 func TestReferrerPolicyKeepsOrigin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

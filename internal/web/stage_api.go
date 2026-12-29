@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
+	"quackster/internal/lyrics"
+	"quackster/internal/party"
 	"quackster/internal/web/api"
 )
 
@@ -40,10 +43,11 @@ func (s *Server) apiStageState(w http.ResponseWriter, r *http.Request) {
 	}
 	since, sinceOK := stageParam(r, "since")
 	play, playOK := stageParam(r, "play")
-	if sinceOK && playOK && since == state.LyricsRevision && play == state.PlayID {
+	if sinceOK && playOK && strconv.FormatInt(since, 10) == state.LyricsRevision &&
+		strconv.FormatInt(play, 10) == state.PlayID {
 		state.Lyrics = nil
 	}
-	writeJSON(w, http.StatusOK, stageView(state))
+	writeJSON(w, http.StatusOK, state)
 }
 
 // stageParam reads one numeric stage query parameter; a missing or malformed
@@ -89,43 +93,76 @@ func (s *Server) saveStageQR(ctx context.Context, x, y, size int) error {
 	return nil
 }
 
-// stageView formats one stage read for the JSON contract. The Go numbers are
-// exact, so formatting them is lossless; the browser only ever parses these
-// decimal strings.
-func stageView(v StageState) api.StageState {
-	out := api.StageState{
-		Revision:       strconv.FormatInt(v.Revision, 10),
-		PlayID:         strconv.FormatInt(v.PlayID, 10),
-		State:          v.State,
-		Playing:        v.Playing,
-		Position:       v.Position,
-		SampledAt:      v.SampledAt,
-		Output:         v.Output,
-		QR:             v.QR,
-		QRX:            v.QRX,
-		QRY:            v.QRY,
-		QRSize:         v.QRSize,
-		LyricsRevision: strconv.FormatInt(v.LyricsRevision, 10),
-		Lyrics:         v.Lyrics,
-		Manual:         v.Manual,
-		Cursor:         v.Cursor,
-		CursorRevision: strconv.FormatInt(v.CursorRevision, 10),
-		Queue:          make([]api.StageQueue, 0, len(v.Queue)),
+func (s *Server) stageRead(ctx context.Context) (api.StageState, error) {
+	room, err := s.store.ReadRoom(ctx, nil)
+	if err != nil {
+		return api.StageState{}, err
 	}
-	if v.Idle != nil {
-		out.Idle = &api.StageIdle{JoinURL: v.Idle.JoinURL, QR: v.Idle.QR}
+	state := api.StageState{
+		Revision:       strconv.FormatInt(room.Revision, 10),
+		PlayID:         "0",
+		State:          party.StateIdle,
+		Output:         s.outputName(),
+		LyricsRevision: "0",
+		CursorRevision: "0",
+		Queue:          make([]api.StageQueue, 0, len(room.Queue)),
 	}
-	if v.Track != nil {
-		out.Track = &api.StageTrack{
-			Title: v.Track.Title, Artist: v.Track.Artist, Requester: v.Track.Requester,
-			DurationMs: v.Track.DurationMs, CoverURL: v.Track.CoverURL,
-		}
+	p := room.Party
+	if p == nil {
+		return state, nil
 	}
-	for _, row := range v.Queue {
-		out.Queue = append(out.Queue, api.StageQueue{
-			Name: row.Name, Title: row.Title, Artist: row.Artist, CoverURL: row.CoverURL,
-			Boosted: row.Boosted, Current: row.Current, Position: row.Position,
+
+	state.PlayID = strconv.FormatInt(p.ActivePlay, 10)
+	state.State = p.State
+	for i, entry := range room.Queue {
+		state.Queue = append(state.Queue, api.StageQueue{
+			Name:     entry.GuestName,
+			Title:    entry.Title,
+			Artist:   entry.Artist,
+			CoverURL: entry.CoverURL,
+			Boosted:  entry.BoostSeq.Valid && entry.State == party.EntryWaiting,
+			Current:  entry.State == party.EntryCurrent,
+			Position: i,
 		})
 	}
-	return out
+	join := s.joinURL(p)
+	cur := room.Current
+	if cur == nil {
+		state.Idle = &api.StageIdle{JoinURL: join, QR: s.qr(join)}
+		return state, nil
+	}
+
+	state.Track = &api.StageTrack{
+		Title: cur.Title, Artist: cur.Artist, Requester: cur.GuestName,
+		DurationMs: cur.DurationMs, CoverURL: cur.CoverURL,
+	}
+	state.SampledAt = time.Now().UnixMilli()
+	if snap, ok := s.engine.PlaybackSnapshot(ctx, party.Attempt{
+		PartyID: p.ID, PlayID: p.ActivePlay, TrackID: cur.TrackID,
+		Duration: time.Duration(cur.DurationMs) * time.Millisecond,
+	}); ok {
+		state.Playing = snap.Playing
+		state.Position = snap.Position.Seconds()
+	}
+	state.QR = s.qr(join)
+	state.QRX = s.intSetting(ctx, "qr_x")
+	state.QRY = s.intSetting(ctx, "qr_y")
+	state.QRSize = s.intSetting(ctx, "qr_size")
+
+	state.LyricsRevision = strconv.FormatInt(cur.LyricRev, 10)
+	state.Cursor = int(p.LyricLine)
+	state.CursorRevision = strconv.FormatInt(p.CursorRev, 10)
+	payload := entryLyrics(cur)
+	state.Manual = payload.Status == lyrics.PlainOnly
+	state.Lyrics = &payload
+	return state, nil
+}
+
+// intSetting reads a numeric stage setting; -1 means the host has not set it.
+func (s *Server) intSetting(ctx context.Context, key string) int {
+	n, err := strconv.Atoi(s.store.Setting(ctx, key, "-1"))
+	if err != nil {
+		return -1
+	}
+	return n
 }

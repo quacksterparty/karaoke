@@ -15,9 +15,10 @@ import (
 // sseHeartbeat keeps proxies from closing an idle stream.
 const sseHeartbeat = 20 * time.Second
 
-// events is the push channel: one stream per open route. Events carry only
-// {kind, revision, play_id} — the route re-fetches its own snapshot when the
-// revision is newer, so there is no replay buffer and a duplicate is harmless.
+const stagePlaybackInterval = time.Second
+
+// events sends revision invalidations on every stream and named playback
+// samples on the stage stream only. Playback does not move the party revision.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
 	switch kind {
@@ -49,27 +50,34 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	// last is the revision this stream has already told the browser about.
-	last := int64(-1)
-	write := func(ev party.Change) bool {
-		if ev.Revision <= last {
-			return true // duplicate or replayed revision: the client would redraw nothing
-		}
-		last = ev.Revision
-		data, err := json.Marshal(api.Event{
-			Kind:     kind,
-			Revision: strconv.FormatInt(ev.Revision, 10),
-			PlayID:   strconv.FormatInt(ev.PlayID, 10),
-		})
+	emit := func(name string, payload any) bool {
+		data, err := json.Marshal(payload)
 		if err != nil {
 			return false
 		}
-		// Unnamed on purpose: EventSource.onmessage only fires for those.
+		if name != "" {
+			if _, err := fmt.Fprintf(w, "event: %s\n", name); err != nil {
+				return false
+			}
+		}
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
 			return false
 		}
 		flusher.Flush()
 		return true
+	}
+
+	last := int64(-1)
+	write := func(ev party.Change) bool {
+		if ev.Revision <= last {
+			return true
+		}
+		last = ev.Revision
+		return emit("", api.Event{
+			Kind:     kind,
+			Revision: strconv.FormatInt(ev.Revision, 10),
+			PlayID:   strconv.FormatInt(ev.PlayID, 10),
+		})
 	}
 
 	// Syncing on connect: a client that already rendered this revision is not
@@ -85,6 +93,35 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		last = cur.Revision
 	}
 
+	writePlayback := func() bool {
+		sample := api.StagePlayback{
+			Revision:  strconv.FormatInt(cur.Revision, 10),
+			PlayID:    strconv.FormatInt(cur.PlayID, 10),
+			SampledAt: time.Now().UnixMilli(),
+		}
+		if cur.HasTrack {
+			attempt := party.Attempt{PartyID: cur.PartyID, PlayID: cur.PlayID}
+			snap, ok := s.engine.PlaybackSnapshot(r.Context(), attempt)
+			sample.Available = ok
+			if ok {
+				sample.Playing = snap.Playing
+				sample.Position = snap.Position.Seconds()
+			}
+		}
+		return emit("playback", sample)
+	}
+
+	var playbackTicks <-chan time.Time
+	if kind == "stage" {
+		if !writePlayback() {
+			return
+		}
+		// Sample the Go cache, not MA or SQLite; the browser interpolates between samples.
+		ticker := time.NewTicker(stagePlaybackInterval)
+		defer ticker.Stop()
+		playbackTicks = ticker.C
+	}
+
 	heartbeat := time.NewTicker(sseHeartbeat)
 	defer heartbeat.Stop()
 	for {
@@ -92,10 +129,22 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case ev := <-changes:
+			if kind == "stage" && ev.Revision > last {
+				// Wakes may coalesce. Sample the committed attempt instead of the queued notice.
+				cur = s.store.Change(r.Context())
+				ev = cur
+			}
 			if !write(ev) {
 				return
 			}
+		case <-playbackTicks:
+			if cur.HasTrack && !writePlayback() {
+				return
+			}
 		case <-heartbeat.C:
+			if kind == "stage" && !s.hostSession(r) {
+				return
+			}
 			// A comment line is ignored by EventSource but keeps the socket warm.
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return

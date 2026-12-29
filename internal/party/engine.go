@@ -37,6 +37,17 @@ func (e *Engine) Target() Target {
 	return e.target
 }
 
+// PlaybackSnapshot is for display only. Playback commands still check the target directly.
+func (e *Engine) PlaybackSnapshot(ctx context.Context, attempt Attempt) (Snapshot, bool) {
+	target := e.Target()
+	if cached, ok := target.(interface {
+		PlaybackSnapshot(Attempt) (Snapshot, bool)
+	}); ok {
+		return cached.PlaybackSnapshot(attempt)
+	}
+	return target.Snapshot(ctx, attempt)
+}
+
 // SetTarget swaps the output and wakes Run so it listens to the new target's
 // events instead of the old one. It moves no audio: SwitchOutput is the
 // host-facing switch that also carries the current song over.

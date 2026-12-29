@@ -1,19 +1,14 @@
-// The stage's poll loop and read ordering. One poll in flight at a time, with a
-// single trailing poll when a wake arrives mid-read, and a cadence that is
-// slower while the display is idle. The clock is injected, so the cadence is
-// testable without waiting.
-//
-// Push only says a revision moved; the poll stays the state source because it
-// carries the playback position, and it is the fallback when the stream fails.
+// The stage's snapshot loop and read ordering. One read in flight plus one
+// trailing wake; the poll backs up push for both metadata and playback.
 
 import type { StageState } from "../lib/api-types";
 import { isAbortError } from "../lib/api";
-import { compareRevision } from "./state";
 
 /** Idle display: nothing moves, so a slow poll is enough. */
 export const IDLE_POLL_MS = 2000;
-/** A song is playing: the position sample has to keep up with the lyrics. */
+/** Without a stream, position samples still have to keep up with lyrics. */
 export const ACTIVE_POLL_MS = 500;
+export const STREAM_POLL_MS = 12_000;
 
 /** StageClock is the timer surface the poller needs; browsers pass their own. */
 export interface StageClock {
@@ -44,6 +39,7 @@ export interface StagePollerOptions {
   accept(payload: StageState): boolean;
   /** True while the display is idle, which polls slower. */
   idle(): boolean;
+  streaming(): boolean;
   /** A refused or failed read. The last frame stays on screen. */
   fail(err: unknown): void;
 }
@@ -92,7 +88,7 @@ export function createStagePoller(options: StagePollerOptions): StagePoller {
       const { since, play } = options.shown();
       const payload = await options.load(since, play, controller.signal);
       if (!stopped && options.accept(payload)) {
-        delay = options.idle() ? IDLE_POLL_MS : ACTIVE_POLL_MS;
+        delay = options.streaming() ? STREAM_POLL_MS : options.idle() ? IDLE_POLL_MS : ACTIVE_POLL_MS;
       }
     } catch (err) {
       // A cancelled request is the display leaving, not a failure to show.
@@ -144,16 +140,14 @@ export function createStagePoller(options: StagePollerOptions): StagePoller {
  * the new song.
  */
 export function createStageOrder(): (payload: StageState) => boolean {
-  let revision: string | null = null;
+  let revision: bigint | null = null;
   let play = "";
   return (payload) => {
-    if (revision !== null) {
-      const order = compareRevision(payload.revision, revision);
-      if (order < 0 || (order === 0 && payload.play_id !== play)) {
-        return false;
-      }
+    const next = BigInt(payload.revision);
+    if (revision !== null && (next < revision || (next === revision && payload.play_id !== play))) {
+      return false;
     }
-    revision = payload.revision;
+    revision = next;
     play = payload.play_id;
     return true;
   };

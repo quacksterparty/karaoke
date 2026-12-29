@@ -25,8 +25,9 @@ import (
 )
 
 type Config struct {
-	PublicURL  string
-	HostSecret string
+	PublicURL         string
+	HostSecret        string
+	AllowInsecureHTTP bool
 }
 
 // OutputOption is one selectable playback target.
@@ -97,12 +98,21 @@ func New(cfg Config, store *party.Store, engine *party.Engine, cat catalog.Catal
 	if u.Path != "" && u.Path != "/" {
 		return nil, errors.New("PUBLIC_URL must not have a path")
 	}
-	loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
-	if u.Scheme != "https" && !loopback {
-		return nil, fmt.Errorf("PUBLIC_URL %q must be https so session cookies are secure", cfg.PublicURL)
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("PUBLIC_URL must use http or https")
 	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	loopback := host == "localhost" || ip.IsLoopback()
 	if cfg.HostSecret == "" {
 		return nil, errors.New("HOST_SECRET must be set")
+	}
+	if u.Scheme == "http" && !loopback {
+		if !cfg.AllowInsecureHTTP || !ip.IsPrivate() {
+			return nil, errors.New("PUBLIC_URL requires https; ALLOW_INSECURE_HTTP=1 permits a private LAN IP")
+		}
+		slog.Warn("serving cleartext LAN HTTP: host password and session cookies are not encrypted",
+			"public_url", cfg.PublicURL)
 	}
 	srv := &Server{
 		cfg:     cfg,
@@ -193,8 +203,7 @@ func (s *Server) setCookie(w http.ResponseWriter, name, token string) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		// Secure off loopback: PUBLIC_URL is https there, and a Secure cookie
-		// would be dropped by browsers still on http://localhost.
+		// Keep HTTPS cookies secure even if the LAN HTTP opt-in is set.
 		Secure:   strings.HasPrefix(s.origin, "https://"),
 		SameSite: http.SameSiteLaxMode,
 	})

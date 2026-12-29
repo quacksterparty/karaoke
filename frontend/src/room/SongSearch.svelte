@@ -1,8 +1,3 @@
-<!--
-  The guest search panel: the one input, its 350 ms debounce, one cancellable
-  read at a time, cumulative More, the results popover and the focus return.
-  The room keeps the queue write and the snapshot, so Add goes through onAdd.
--->
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -20,83 +15,61 @@
     onFailure: (err: unknown) => void;
   } = $props();
 
-  // Search debounce preserved from the legacy room.
-  const searchDelay = 350;
+  const SEARCH_DELAY_MS = 350;
+  const adding = new SvelteSet<string>();
 
   let query = $state("");
   let results = $state.raw<SearchResponse | null>(null);
-  let searching = $state(false);
-  let adding = new SvelteSet<string>();
-  let input = $state<HTMLInputElement | null>(null);
-
-  // Handles and counters stay plain: only what renders is reactive.
+  let request = $state.raw<AbortController | null>(null);
+  let searching = $derived(request !== null);
+  let input: HTMLInputElement | undefined;
+  let searchBox: HTMLDivElement | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
-  let searchAbort: AbortController | null = null;
-  let searchTick = 0;
   let queryRev = 0;
 
   function cancelSearch(): void {
-    searchAbort?.abort();
-    searchAbort = null;
-    searchTick++;
-    searching = false;
-  }
-
-  // cancelScheduled owns the debounce handle for its whole life, so a pending
-  // search is visible to dismissal instead of firing after the panel closed.
-  function cancelScheduled(): void {
     clearTimeout(debounce);
     debounce = undefined;
+    request?.abort();
+    request = null;
   }
 
-  // dismissSearch drops stale results, a scheduled read and any read in flight,
-  // but keeps what the guest typed.
   function dismissSearch(): void {
-    cancelScheduled();
     cancelSearch();
     results = null;
   }
 
   async function runSearch(wanted: string, show: number): Promise<void> {
-    cancelScheduled();
     cancelSearch();
-    const tick = searchTick;
     const controller = new AbortController();
-    searchAbort = controller;
-    searching = true;
+    request = controller;
     try {
       const page = await searchSongs(wanted, show, controller.signal);
-      if (tick !== searchTick) {
-        return; // overtaken by a newer search, More or dismissal
-      }
-      results = page;
+      if (!controller.signal.aborted) results = page;
     } catch (err) {
-      if (tick !== searchTick || isAbortError(err)) {
-        return;
-      }
+      if (controller.signal.aborted || isAbortError(err)) return;
       results = null;
       onFailure(err);
     } finally {
-      if (tick === searchTick) {
-        searching = false;
-      }
+      if (request === controller) request = null;
     }
   }
 
-  // onQuery is the input's setter, so the debounce sees the value just typed
-  // instead of relying on a listener's order against bind:value.
   function onQuery(value: string): void {
     query = value;
     queryRev++;
-    cancelScheduled();
-    // The read for the old text must not answer during this debounce.
-    cancelSearch();
-    const wanted = query.trim();
-    if (wanted.length < 2) {
-      results = null;
-      return;
+    dismissSearch();
+
+    const wanted = value.trim();
+    if (wanted.length >= 2) {
+      debounce = setTimeout(() => void runSearch(wanted, 0), SEARCH_DELAY_MS);
     }
-    debounce = setTimeout(() => void runSearch(wanted, 0), searchDelay);
+  }
+
+  function submit(event: SubmitEvent): void {
+    event.preventDefault();
+    const wanted = query.trim();
+    if (wanted.length >= 2) void runSearch(wanted, 0);
   }
 
   function more(): void {
@@ -127,41 +100,26 @@
     }
   }
 
-  onDestroy(() => {
-    cancelScheduled();
-    searchAbort?.abort();
-  });
+  function dismissOnOutsideClick(event: MouseEvent): void {
+    const hasSearch = debounce !== undefined || searching || results !== null;
+    if (hasSearch && searchBox && !event.composedPath().includes(searchBox)) {
+      dismissSearch();
+    }
+  }
+
+  onDestroy(cancelSearch);
 </script>
 
-<svelte:document
-  onclick={(event) => {
-    const target = event.target;
-    if (
-      (debounce !== undefined || searching || results !== null) &&
-      target instanceof Element &&
-      !target.closest(".search-box")
-    ) {
-      dismissSearch(); // abort a held read too, or its answer reopens the panel
-    }
-  }}
-/>
+<svelte:document onclick={dismissOnOutsideClick} />
 
 <section class="card">
   <label class="eyebrow" for="q">Find a song</label>
-  <div class="search-box">
-    <form
-      onsubmit={(event) => {
-        event.preventDefault();
-        const wanted = query.trim();
-        if (wanted.length >= 2) {
-          void runSearch(wanted, 0);
-        }
-      }}
-    >
+  <div class="search-box" bind:this={searchBox}>
+    <form onsubmit={submit}>
       <input
         id="q"
         type="search"
-        bind:value={() => query, (value: string) => onQuery(value)}
+        bind:value={() => query, onQuery}
         bind:this={input}
         onkeydown={(event) => {
           if (event.key === "Escape") {

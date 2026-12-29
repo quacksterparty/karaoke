@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { createFeed } from "./feed";
+import * as live from "./live";
 
 type Snapshot = { revision: string; value: string };
 
@@ -17,19 +18,18 @@ function deferred<T>(): Deferred<T> {
 /** feedFor builds a feed over a scripted loader and records accepted revisions. */
 function feedFor(load: (signal: AbortSignal) => Promise<Snapshot>, fail = vi.fn()) {
   const seen: string[] = [];
-  const feed = createFeed<Snapshot>({
+  const feed = createFeed({
+    kind: "room",
     load,
-    revision: (snapshot) => BigInt(snapshot.revision),
     accept: (snapshot) => seen.push(snapshot.value),
     fail,
-    intervalMs: 12_000,
   });
   return { feed, seen, fail };
 }
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("createFeed", () => {
@@ -74,15 +74,35 @@ describe("createFeed", () => {
   });
 
   it("accepts a write's snapshot and a same-revision refetch", async () => {
-    const load = vi.fn(async () => ({ revision: "3", value: "polled" }));
+    const load = vi.fn(async () => ({ revision: "7", value: "polled" }));
     const { feed, seen } = feedFor(load);
 
     feed.accept({ revision: "7", value: "boosted" });
-    feed.accept({ revision: "7", value: "boosted again" });
     await feed.refresh();
 
-    expect(seen).toEqual(["boosted", "boosted again"]);
+    expect(seen).toEqual(["boosted", "polled"]);
     feed.stop();
+  });
+
+  it("opens one stream from the first snapshot and stops it with the feed", async () => {
+    const stop = vi.fn();
+    const subscribe = vi.spyOn(live, "subscribe").mockReturnValue(stop);
+    const load = vi.fn(async () => ({ revision: "6", value: "refetched" }));
+    const { feed, seen } = feedFor(load);
+
+    expect(subscribe).not.toHaveBeenCalled();
+    feed.accept({ revision: "5", value: "first" });
+    expect(subscribe).toHaveBeenCalledWith("room", "5", expect.any(Function));
+
+    const wake = subscribe.mock.calls[0]![2];
+    wake();
+    await vi.waitFor(() => expect(seen).toEqual(["first", "refetched"]));
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    feed.stop();
+    wake();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a 12 s fallback poll that stops with the route", async () => {

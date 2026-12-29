@@ -12,8 +12,8 @@ import "quackster/internal/lyrics"
 
 // Event is one push invalidation from GET /api/v1/events: a kind and the
 // revision it moved to. Revision and PlayID are decimal strings, so the browser
-// compares revisions exactly instead of rounding them. The stream carries no
-// other state; a route refetches its own snapshot on a newer revision.
+// compares revisions exactly instead of rounding them. The route refetches
+// its metadata snapshot on a newer revision.
 type Event struct {
 	Kind     string `json:"kind"`
 	Revision string `json:"revision"`
@@ -231,7 +231,18 @@ type RoomState struct {
 	MissingLyrics []string     `json:"missing_lyrics"`
 }
 
-// StageState is one poll of the room display. Revision, PlayID, LyricsRevision
+// StagePlayback is the named playback event on the stage stream. It can
+// change without a party revision bump. An unavailable sample has no position.
+type StagePlayback struct {
+	Revision  string  `json:"revision"`
+	PlayID    string  `json:"play_id"`
+	Available bool    `json:"available"`
+	Playing   bool    `json:"playing"`
+	Position  float64 `json:"position"`
+	SampledAt int64   `json:"sampled_at"`
+}
+
+// StageState is one snapshot of the room display. Revision, PlayID, LyricsRevision
 // and CursorRevision are decimal strings: the stage compares them exactly and
 // keys the track's lifetime by PlayID, never by a rounded number. Position is
 // the playback anchor in seconds, sampled_at the moment it was read in Unix

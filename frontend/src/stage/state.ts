@@ -1,158 +1,86 @@
-// The stage's state half: what /stage/state told us last, and the playback
-// clock derived from it. No DOM and no browser globals: the caller passes the
-// time and apply() returns what to redraw.
-//
-// Ported from internal/web/static/stage-state.js. The singleton became a
-// factory so a stage, a test and a second renderer cannot share one clock.
-// Revisions arrive as decimal strings and are compared exactly: the renderer
-// must never round an attempt id or a revision into a float.
+import type { StagePlayback, StageState } from "../lib/api-types";
+import type { Payload } from "../lib/lyric-types";
+import { followPosition } from "./lyrics";
 
-import type { Payload } from "../lib/lyric-types.js";
-import type { StageState } from "../lib/api-types";
-import { followPosition } from "./lyrics.js";
-
-/**
- * StagePayload is the part of the polled snapshot apply() reads. The required
- * fields are always on the wire; the optional ones are omitted by idle payloads
- * or only needed once a track exists.
- */
-export type StagePayload = Pick<
+type PlaybackSample = Pick<
   StageState,
-  "revision" | "play_id" | "position" | "playing" | "lyrics_revision"
-> &
-  Partial<
-    Pick<
-      StageState,
-      "state" | "queue" | "idle" | "track" | "lyrics" | "cursor" | "cursor_revision"
-    >
-  >;
+  | "play_id"
+  | "position"
+  | "playing"
+  | "sampled_at"
+  | "lyrics_revision"
+  | "track"
+  | "idle"
+  | "lyrics"
+>;
 
-/** DirtyPart names the page parts one payload invalidated. */
-export type DirtyPart = "idle" | "song" | "lyrics";
-
-export type StageMode = "idle" | "track";
-
-export interface Anchor {
+export type Playback = {
+  playID: string;
   position: number;
   at: number;
+  sampledAt: number;
   playing: boolean;
-}
-
-export interface Stage {
-  /** The revision on screen, or null before the first payload. */
-  lastRevision: string | null;
-  mode: StageMode;
-  trackKey: string;
-  trackPlayID: string;
-  lyrics: Payload | null;
-  /** The lyric revision on screen, or null when this attempt has no lyrics yet. */
-  lyricsRevision: string | null;
-  cursor: number;
-  cursorRevision: string | null;
-  partyState: string;
-  anchor: Anchor;
   duration: number;
-  idleSignature: string;
-  // position extrapolates the playback clock from the last anchor.
-  position(now: number): number;
-  // apply folds one payload into the state and returns the parts it
-  // invalidated, or null when that revision is already on screen. It draws
-  // nothing: paint is the only drawer.
-  apply(payload: StagePayload, now: number): DirtyPart[] | null;
+  lyrics: Payload | null;
+  lyricsRevision: string | null;
+};
+
+export function positionAt(sample: Playback, now: number): number {
+  const elapsed = sample.playing ? Math.max(0, now - sample.at) / 1000 : 0;
+  const position = sample.position + elapsed;
+  return sample.duration > 0 ? Math.min(position, sample.duration) : position;
 }
 
-/** compareRevision orders two decimal revisions exactly: -1, 0 or 1. */
-export function compareRevision(a: string, b: string): number {
-  const left = BigInt(a);
-  const right = BigInt(b);
-  return left < right ? -1 : left > right ? 1 : 0;
-}
+export function applyPlayback(
+  previous: Playback | null,
+  sample: PlaybackSample,
+  now: number,
+): Playback | null {
+  if (sample.idle || !sample.track) return null;
 
-export function createStage(): Stage {
-  const stage: Stage = {
-    lastRevision: null,
-    mode: "idle",
-    trackKey: "",
-    trackPlayID: "",
-    lyrics: null,
-    lyricsRevision: null,
-    cursor: 0,
-    cursorRevision: null,
-    partyState: "",
-    anchor: { position: 0, at: 0, playing: false },
-    duration: 0,
-    idleSignature: "",
-    position(now) {
-      return positionOf(stage, now);
-    },
-    apply(payload, now) {
-      return applyTo(stage, payload, now);
-    },
+  const sameAttempt = previous?.playID === sample.play_id ? previous : null;
+  const newLyrics =
+    sample.lyrics !== undefined &&
+    sample.lyrics_revision !== sameAttempt?.lyricsRevision;
+  // A slow snapshot can still update lyrics, but not a more recent push clock.
+  const clock = sameAttempt && sample.sampled_at < sameAttempt.sampledAt
+    ? sameAttempt
+    : anchor(sameAttempt, sample, now);
+
+  return {
+    ...clock,
+    playID: sample.play_id,
+    duration: sample.track.duration_ms / 1000,
+    lyrics: newLyrics ? (sample.lyrics ?? null) : (sameAttempt?.lyrics ?? null),
+    lyricsRevision: newLyrics
+      ? sample.lyrics_revision
+      : (sameAttempt?.lyricsRevision ?? null),
   };
-  return stage;
 }
 
-function positionOf(stage: Stage, now: number): number {
-  const { anchor } = stage;
-  const t = anchor.position + (anchor.playing ? (now - anchor.at) / 1000 : 0);
-  return stage.duration > 0 ? Math.min(t, stage.duration) : t;
+export function applyStagePlayback(
+  current: Playback | null,
+  sample: StagePlayback,
+  now: number,
+): Playback | null {
+  if (!current || sample.play_id !== current.playID || sample.sampled_at <= current.sampledAt) {
+    return current;
+  }
+  const clock = sample.available
+    ? anchor(current, sample, now)
+    : { position: positionAt(current, now), at: now, playing: false, sampledAt: sample.sampled_at };
+  return { ...current, ...clock };
 }
 
-function applyTo(stage: Stage, payload: StagePayload, now: number): DirtyPart[] | null {
-  // An equal revision is a fresh sample of the same party: it moves the clock.
-  // Only an older revision is stale.
-  if (stage.lastRevision !== null && compareRevision(payload.revision, stage.lastRevision) < 0) {
-    return null;
-  }
-  stage.lastRevision = payload.revision;
-  stage.partyState = payload.state ?? "";
-  if (
-    typeof payload.cursor === "number" &&
-    payload.cursor_revision !== undefined &&
-    payload.cursor_revision !== stage.cursorRevision
-  ) {
-    stage.cursor = payload.cursor;
-    stage.cursorRevision = payload.cursor_revision;
-  }
-  stage.anchor.position = followPosition(positionOf(stage, now), payload.position || 0, 1.5);
-  stage.anchor.at = now;
-  stage.anchor.playing = payload.playing;
-  stage.duration = (payload.track?.duration_ms ?? 0) / 1000;
-
-  const dirty: DirtyPart[] = [];
-  if (payload.idle !== undefined || payload.track === undefined) {
-    const signature = JSON.stringify(payload.queue ?? []) + (payload.idle?.join_url ?? "");
-    // The same join screen after a song still has to replace the song: leaving
-    // the track is a redraw even when the idle box has not changed.
-    const fromSong = stage.mode !== "idle";
-    stage.mode = "idle";
-    stage.trackKey = "";
-    stage.trackPlayID = "";
-    if (fromSong || signature !== stage.idleSignature) {
-      stage.idleSignature = signature;
-      dirty.push("idle");
-    }
-    return dirty;
-  }
-
-  stage.mode = "track";
-  const key = `${payload.play_id}:${payload.track.title}`;
-  if (key !== stage.trackKey) {
-    stage.trackKey = key;
-    dirty.push("song");
-  }
-  const playID = payload.play_id;
-  if (playID !== stage.trackPlayID) {
-    // A new attempt means new lyrics: never keep the previous song's lines,
-    // even when both songs happen to carry the same lyric revision.
-    stage.trackPlayID = playID;
-    stage.lyrics = payload.lyrics ?? null;
-    stage.lyricsRevision = payload.lyrics ? payload.lyrics_revision : null;
-    dirty.push("lyrics");
-  } else if (payload.lyrics !== undefined && payload.lyrics_revision !== stage.lyricsRevision) {
-    stage.lyrics = payload.lyrics;
-    stage.lyricsRevision = payload.lyrics_revision;
-    dirty.push("lyrics");
-  }
-  return dirty;
+function anchor(
+  current: Playback | null,
+  sample: Pick<StagePlayback, "position" | "playing" | "sampled_at">,
+  now: number,
+): Pick<Playback, "position" | "at" | "playing" | "sampledAt"> {
+  return {
+    position: current ? followPosition(positionAt(current, now), sample.position) : sample.position,
+    at: now,
+    playing: sample.playing,
+    sampledAt: sample.sampled_at,
+  };
 }

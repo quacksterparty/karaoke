@@ -83,15 +83,15 @@ dev-mode mode: frontend-deps
         if [[ -f "{{ma_env}}" ]]; then . "{{ma_env}}"; fi
         set +a
         : "${MA_TOKEN:?Set MA_TOKEN or configure {{ma_env}}}"
-        export MA_URL="${MA_URL:-https://music.peeraten.net}"
+        : "${MA_URL:?Set MA_URL or configure {{ma_env}}}"
         export DATA_DIR="${DATA_DIR:-./data}"
     else
         unset MA_URL MA_TOKEN MA_PLAYER_ID
         export DATA_DIR="${DATA_DIR:-./data/fake}"
     fi
     export HOST_SECRET="${HOST_SECRET:-dev}"
-    export LISTEN_ADDR="127.0.0.1:${DEV_PORT:-8080}"
-    export PUBLIC_URL="http://$LISTEN_ADDR"
+    export LISTEN_ADDR="${LISTEN_ADDR:-127.0.0.1:${DEV_PORT:-8080}}"
+    export PUBLIC_URL="${PUBLIC_URL:-http://$LISTEN_ADDR}"
     exec air
 
 # Regenerate, then fail when the committed output moved.

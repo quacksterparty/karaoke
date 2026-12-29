@@ -6,6 +6,7 @@ import type { StageState } from "../lib/api-types";
 import {
   ACTIVE_POLL_MS,
   IDLE_POLL_MS,
+  STREAM_POLL_MS,
   createStageOrder,
   createStagePoller,
 } from "./controller";
@@ -87,6 +88,7 @@ function pollerOf(overrides: Partial<Parameters<typeof createStagePoller>[0]> = 
     load,
     accept: () => true,
     idle: () => idle,
+    streaming: () => false,
     fail,
     ...overrides,
   });
@@ -120,6 +122,23 @@ describe("stage poller", () => {
     expect(h.load).toHaveBeenCalledTimes(3);
   });
 
+  it("uses a slow backup with push and wakes fast fallback on disconnect", async () => {
+    let connected = true;
+    const h = pollerOf({ idle: () => false, streaming: () => connected });
+    h.poller.start();
+    await settle();
+    h.clock.advance(STREAM_POLL_MS - 1);
+    expect(h.load).toHaveBeenCalledTimes(1);
+
+    connected = false;
+    h.poller.wake();
+    await settle();
+    expect(h.load).toHaveBeenCalledTimes(2);
+    h.clock.advance(ACTIVE_POLL_MS);
+    await settle();
+    expect(h.load).toHaveBeenCalledTimes(3);
+  });
+
   it("asks for the lyrics of the attempt already on screen", async () => {
     const h = pollerOf({ shown: () => ({ since: "4", play: "9007199254740993" }) });
     h.poller.start();
@@ -140,6 +159,7 @@ describe("stage poller", () => {
       load,
       accept: () => true,
       idle: () => false,
+      streaming: () => false,
       fail,
     });
     poller.start();

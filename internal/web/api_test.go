@@ -191,6 +191,36 @@ func TestAPISearchPaging(t *testing.T) {
 
 // TestAPIAddWrites is the write half of the smoke: a real queue row through the
 // store, and the decimal id back to the browser.
+// TestGuestBudgetsAreSeparate: guests behind one proxy or router share an
+// address, so one busy guest must not lock the others out.
+func TestGuestBudgetsAreSeparate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, method, path, body string
+		budget                   int
+	}{
+		{"search", "GET", "/room/search?q=a", "", 60},
+		{"request", "POST", "/room/requests", "{}", 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			ada, bob := h.guest("Ada"), h.guest("Bob")
+			for i := range tc.budget {
+				if res, data := h.apiDo(ada, tc.method, tc.path, tc.body); res.StatusCode == http.StatusTooManyRequests {
+					t.Fatalf("attempt %d: %d %s", i, res.StatusCode, data)
+				}
+			}
+			if res, data := h.apiDo(ada, tc.method, tc.path, tc.body); res.StatusCode != http.StatusTooManyRequests {
+				t.Fatalf("over budget: %d %s", res.StatusCode, data)
+			}
+			if res, data := h.apiDo(bob, tc.method, tc.path, tc.body); res.StatusCode == http.StatusTooManyRequests {
+				t.Fatalf("other guest is limited: %d %s", res.StatusCode, data)
+			}
+		})
+	}
+}
+
 func TestAPIAddWrites(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

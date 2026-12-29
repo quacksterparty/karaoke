@@ -232,7 +232,7 @@ func TestJoinBudgetIsShared(t *testing.T) {
 	invite := h.invite()
 	c := h.client()
 
-	for i := range 10 {
+	for i := range joinsPerMinute {
 		res, data := h.apiDo(c, "POST", "/invites/"+invite+"/join", joinBody("   "))
 		if res.StatusCode != http.StatusBadRequest {
 			t.Fatalf("attempt %d: %d %s", i, res.StatusCode, data)
@@ -240,7 +240,7 @@ func TestJoinBudgetIsShared(t *testing.T) {
 	}
 	res, data := h.apiDo(c, "POST", "/invites/"+invite+"/join", joinBody("Ada"))
 	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("eleventh api join: %d %s", res.StatusCode, data)
+		t.Fatalf("join over budget: %d %s", res.StatusCode, data)
 	}
 	if got := decode[api.ErrorBody](t, data); got.Code != "rate_limited" {
 		t.Fatalf("api rate limit code: %q", got.Code)

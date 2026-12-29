@@ -207,6 +207,15 @@ describe("transport failures", () => {
 });
 
 describe("getSession", () => {
+  it("reports invalid JSON as bad_response", async () => {
+    stubFetch(async () => new Response("{", { headers: { "content-type": "application/json" } }));
+
+    const err = await apiError(getSession);
+
+    expect(err.code).toBe("bad_response");
+    expect(err.status).toBe(200);
+  });
+
   it("reads both roles from the same-origin session route", async () => {
     const session: SessionResponse = { host: true, guest: true, name: "Ada" };
     const calls = stubFetch(async () => jsonResponse(session));

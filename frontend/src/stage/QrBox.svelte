@@ -13,12 +13,10 @@
     url,
     saved,
     onSave,
-    onDragChange,
   }: {
     url: string;
     saved: QrGeometry;
     onSave: (geometry: QrGeometry) => void;
-    onDragChange: (dragging: boolean) => void;
   } = $props();
 
   /** One keyboard press settles before it is saved, so a nudge is one write. */
@@ -31,8 +29,6 @@
   let width = $state(window.innerWidth);
   let height = $state(window.innerHeight);
 
-  // Plain handles: only the geometry and the resize class render.
-  let midDrag = false;
   // The server placement this box last applied, so its own edits never read
   // back into the effect as if they were a server change.
   let placed: QrGeometry | null = null;
@@ -42,15 +38,12 @@
   // The server's placement wins whenever it changes and nobody is dragging;
   // the host's own nudge or drag stays on screen until the next save lands.
   $effect(() => {
-    const next = fitted(saved, { width: window.innerWidth, height: window.innerHeight });
-    if (midDrag) {
+    if (start !== null) return;
+    if (placed && saved.x === placed.x && saved.y === placed.y && saved.size === placed.size) {
       return;
     }
-    if (placed !== null && next.x === placed.x && next.y === placed.y && next.size === placed.size) {
-      return;
-    }
-    placed = next;
-    geo = next;
+    placed = saved;
+    geo = fitted(saved, { width: window.innerWidth, height: window.innerHeight });
   });
 
   $effect(() => () => {
@@ -79,7 +72,6 @@
       window.clearTimeout(saveTimer);
       saveTimer = null;
     }
-    midDrag = true;
     resizing = onHandle;
     start = {
       pointerX: event.clientX,
@@ -92,7 +84,6 @@
     } catch {
       // synthetic or already-released pointer: dragging still works
     }
-    onDragChange(true);
     event.preventDefault();
   }
 
@@ -115,9 +106,7 @@
     // replace it.
     const placedAt = { x: geo.x, y: geo.y, size: geo.size };
     start = null;
-    midDrag = false;
     resizing = false;
-    onDragChange(false);
     onSave(placedAt);
   }
 
@@ -134,7 +123,7 @@
   function reflow(): void {
     width = window.innerWidth;
     height = window.innerHeight;
-    if (!midDrag) {
+    if (start === null) {
       geo = fitted(geo, { width, height });
     }
   }

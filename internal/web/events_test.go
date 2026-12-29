@@ -16,7 +16,8 @@ import (
 
 // sseStream reads one /api/v1/events response as the events a browser would see.
 type sseStream struct {
-	events <-chan party.Change
+	events   <-chan party.Change
+	playback <-chan api.StagePlayback
 }
 
 func (h *harness) sse(c *http.Client, path string) *sseStream {
@@ -38,18 +39,44 @@ func (h *harness) sse(c *http.Client, path string) *sseStream {
 	if got := res.Header.Get("Cache-Control"); got != "no-store" {
 		h.t.Fatalf("Cache-Control = %q", got)
 	}
-	h.t.Cleanup(func() { res.Body.Close() })
+	done := make(chan struct{})
+	h.t.Cleanup(func() {
+		close(done)
+		res.Body.Close()
+	})
 	out := make(chan party.Change, 8)
+	playback := make(chan api.StagePlayback, 8)
 	go func() {
 		defer close(out)
+		defer close(playback)
 		scanner := bufio.NewScanner(res.Body)
+		name := ""
 		for scanner.Scan() {
 			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
-				continue // heartbeat comment
+			if line == "" {
+				name = ""
+			}
+			if kind, ok := strings.CutPrefix(line, "event: "); ok {
+				name = kind
+			}
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			if name == "playback" {
+				var sample api.StagePlayback
+				if json.Unmarshal([]byte(data), &sample) != nil {
+					return
+				}
+				select {
+				case playback <- sample:
+				case <-done:
+					return
+				}
+				continue
 			}
 			var event api.Event
-			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil {
+			if json.Unmarshal([]byte(data), &event) != nil {
 				return
 			}
 			revision, revErr := strconv.ParseInt(event.Revision, 10, 64)
@@ -57,10 +84,14 @@ func (h *harness) sse(c *http.Client, path string) *sseStream {
 			if revErr != nil || playErr != nil {
 				return // the decimal-string contract broke
 			}
-			out <- party.Change{Revision: revision, PlayID: playID}
+			select {
+			case out <- party.Change{Revision: revision, PlayID: playID}:
+			case <-done:
+				return
+			}
 		}
 	}()
-	return &sseStream{events: out}
+	return &sseStream{events: out, playback: playback}
 }
 
 func (s *sseStream) next(t *testing.T) party.Change {
@@ -131,6 +162,48 @@ func TestEventsDeliverMutation(t *testing.T) {
 	h.hostActionDo(host, "/host/play", "")
 	if ev2 := guest.next(t); ev2.Revision <= ev.Revision {
 		t.Fatalf("guest stream did not move: %+v after %+v", ev2, ev)
+	}
+}
+
+func TestStageEventsStreamPlaybackWithoutBumpingRevision(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	host := h.host()
+	h.hostActionDo(host, "/host/party", "")
+	ada := h.guest("Ada")
+	h.apiDo(ada, "POST", "/room/requests", `{"track_id":"f1"}`)
+	h.hostActionDo(host, "/host/play", "")
+	state := h.stageStateOf(host, "")
+
+	hostFeed := h.sse(host, "/api/v1/events?kind=host&since="+state.Revision)
+	stageFeed := h.sse(host, "/api/v1/events?kind=stage&since="+state.Revision)
+	next := func() api.StagePlayback {
+		t.Helper()
+		select {
+		case sample, ok := <-stageFeed.playback:
+			if !ok {
+				t.Fatal("stage stream closed before a playback sample")
+			}
+			return sample
+		case <-time.After(3 * time.Second):
+			t.Fatal("stage stream did not send a playback sample")
+			return api.StagePlayback{}
+		}
+	}
+
+	first, second := next(), next()
+	for _, sample := range []api.StagePlayback{first, second} {
+		if sample.Revision != state.Revision || sample.PlayID != state.PlayID || !sample.Available || !sample.Playing {
+			t.Fatalf("stage sample doesn't match the playing attempt: %+v", sample)
+		}
+	}
+	if second.Position <= first.Position || second.SampledAt <= first.SampledAt {
+		t.Fatalf("playback did not advance: %+v -> %+v", first, second)
+	}
+	select {
+	case sample := <-hostFeed.playback:
+		t.Fatalf("host feed received a stage clock sample: %+v", sample)
+	default:
 	}
 }
 
