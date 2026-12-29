@@ -15,3 +15,7 @@ tmp/
 /frontend/test-results/
 /internal/web/appstatic/*
 !/internal/web/appstatic/.gitkeep
+
+# Local notes and direnv state, never committed.
+/research/
+/.direnv/

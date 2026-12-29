@@ -72,6 +72,7 @@ pkgs.buildGoModule {
 
   meta = {
     description = "Private karaoke room with a guest queue and lyric stage";
+    license = lib.licenses.eupl12;
     mainProgram = "quackster-karaoke";
   };
 }
